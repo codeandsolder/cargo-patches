@@ -30,7 +30,7 @@ emulation-chromium-pki = ["emulation", "dep:chromium-roots", "wreq/chromium-root
 tower-delay = ["dep:tower", "dep:pin-project-lite", "tokio/time"]
 
 [dependencies]
-wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "341abb248b6f18cf28b6861d67d78bb829c552fd", default-features = false }
+wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "581a99d7097b5c8483e3a67dc511b12ca8fed351", default-features = false }
 
 # Optional deps...
 
@@ -47,7 +47,7 @@ flate2 = { version = "1.1.9", optional = true }
 zstd = { version = "0.14.3", optional = true }
 
 [dev-dependencies]
-wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "341abb248b6f18cf28b6861d67d78bb829c552fd" }
+wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "581a99d7097b5c8483e3a67dc511b12ca8fed351" }
 serde_json = "1.0.151"
 tokio = { version = "1.48.0", features = ["full"] }
 hyper = { version = "1.10.1", default-features = false, features = [
