@@ -923,3 +923,69 @@ diff --git a/imaging_vello_cpu/Cargo.toml b/imaging_vello_cpu/Cargo.toml
  
  [lints]
  workspace = true
+diff --git a/imaging/src/render.rs b/imaging/src/render.rs
+--- a/imaging/src/render.rs
++++ b/imaging/src/render.rs
+@@ -223,6 +223,14 @@
+     }
+ }
+
++/// Backend error object. Browser GPU errors can hold thread-local JavaScript values.
++#[cfg(target_arch = "wasm32")]
++pub type BackendError = dyn core::error::Error + 'static;
++
++/// Backend error object. Native backends can transfer errors between threads.
++#[cfg(not(target_arch = "wasm32"))]
++pub type BackendError = dyn core::error::Error + Send + Sync + 'static;
++
+ /// Shared image-rendering error type for image renderers.
+ #[derive(Debug)]
+ pub enum ImageRendererError {
+@@ -235,14 +243,14 @@
+     /// GPU readback failure.
+     Readback(GpuReadbackError),
+     /// Backend-specific rendering error.
+-    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
++    Backend(Box<BackendError>),
+ }
+
+ impl ImageRendererError {
+     /// Box a backend-specific error value.
+     #[must_use]
+-    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
+-        Self::Backend(Box::new(error))
++    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
++        Self::Backend(error.into())
+     }
+ }
+
+diff --git a/imaging_wgpu/src/lib.rs b/imaging_wgpu/src/lib.rs
+--- a/imaging_wgpu/src/lib.rs
++++ b/imaging_wgpu/src/lib.rs
+@@ -10,7 +10,7 @@
+ #![deny(unsafe_code)]
+ #![cfg_attr(not(test), warn(unused_crate_dependencies))]
+
+-use imaging::render::{ImageRenderer, RenderSource};
++use imaging::render::{BackendError, ImageRenderer, RenderSource};
+ use std::boxed::Box;
+
+ pub use wgpu;
+@@ -134,14 +134,14 @@
+     /// Unsupported-feature failure.
+     Unsupported(imaging::render::RenderUnsupportedError),
+     /// Backend-specific rendering error.
+-    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
++    Backend(Box<BackendError>),
+ }
+
+ impl TextureRendererError {
+     /// Box a backend-specific error value.
+     #[must_use]
+-    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
+-        Self::Backend(Box::new(error))
++    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
++        Self::Backend(error.into())
+     }
+ }
+ 
