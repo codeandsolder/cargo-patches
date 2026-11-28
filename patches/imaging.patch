@@ -911,3 +911,15 @@ oLQ)-AF@qG;y;2|<2JQw%1}+Bn1_lQPW+nzE<_1T`2F8Xa08rs>asU7T
 literal 0
 HcmV?d00001
 
+diff --git a/imaging_vello_cpu/Cargo.toml b/imaging_vello_cpu/Cargo.toml
+--- a/imaging_vello_cpu/Cargo.toml
++++ b/imaging_vello_cpu/Cargo.toml
+@@ -17,7 +17,7 @@
+ kurbo.workspace = true
+ peniko.workspace = true
+ vello_common.workspace = true
+-vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], version = "0.4.0" }
++vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], path = "../../vello_cpu", version = "0.4.0" }
+ 
+ [lints]
+ workspace = true

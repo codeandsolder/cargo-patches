@@ -73,9 +73,12 @@ for absence of native TLS and the separate HMAC/SHA-256 crate.
 ## Shared imaging glyph atlas
 
 The `imaging-glyph-atlas` family imports the pinned Imaging workspace intact,
-with explicitly checked package manifests, alongside exact registry Glifo and
-Vello GPU versions. All consumers of Imaging's public types must select the
-same family revision. Its regression gate exercises ordinary GPU glyph reuse,
+with explicitly checked package manifests, alongside exact registry Glifo,
+Vello CPU and Vello GPU versions. Sibling path dependencies close the renderer
+family over one Glifo identity: applications need no root patch overrides for
+these three packages. All consumers of Imaging's public types must select the
+same family tag. Family validation resolves both CPU and GPU adapters without
+any root patches and asserts the single local identity of each atlas owner. Its regression gate exercises ordinary GPU glyph reuse,
 subpixel placement, retained-scene isolation, and leased glyph residency on a
 working WGPU adapter (Mesa Vulkan is sufficient). The atlas is populated on
 first use; fixed-cell consumers can pin just their required glyph subset.
