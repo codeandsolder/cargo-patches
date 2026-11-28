@@ -213,7 +213,7 @@ impl From<ChromeTlsConfig> for TlsOptions {
             .enable_signed_cert_timestamps(true)
             .curves_list(val.curves)
             .sigalgs_list(val.sigalgs_list)
-            .cipher_list(val.cipher_list)
+            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
             .tls13_cipher_list(tls13_ciphers_in_wire_order(val.cipher_list))
             .min_tls_version(TlsVersion::TLS_1_2)
             .max_tls_version(TlsVersion::TLS_1_3)

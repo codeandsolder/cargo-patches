@@ -49,6 +49,23 @@ fn tls13_ciphers_in_wire_order(cipher_list: &str) -> Vec<Tls13Cipher> {
         .collect()
 }
 
+/// Keep the declared legacy cipher order while separating TLS 1.3 suites.
+/// Profile constants contain only ciphers supported by the native provider.
+fn legacy_ciphers_in_wire_order(cipher_list: &str) -> String {
+    cipher_list
+        .split(':')
+        .filter(|suite| {
+            !matches!(
+                *suite,
+                "TLS_AES_128_GCM_SHA256"
+                    | "TLS_AES_256_GCM_SHA384"
+                    | "TLS_CHACHA20_POLY1305_SHA256"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 fn build_standard_emulation(
     group: &'static str,
     tls_options: TlsOptions,

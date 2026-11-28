@@ -20,3 +20,9 @@ from changing with the machine's AES hardware capabilities.
 Wreq is a path dependency on the repository root, so compatibility changes
 are checked against exactly the Wreq implementation used by downstream tools.
 Preserve all browser and platform variants; do not substitute partial profiles.
+
+The strict BTLS legacy cipher API rejects TLS 1.3 suites. All profiles split
+legacy suites from the explicit TLS 1.3 order, preserving relative ordering.
+OkHttp 3.13 CCM names (unsupported by BTLS) were previously ignored and are
+removed from its declared list. Every profile is checked by constructing a
+real Wreq client.

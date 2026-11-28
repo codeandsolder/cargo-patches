@@ -167,7 +167,7 @@ impl From<SafariTlsConfig> for TlsOptions {
             .enable_signed_cert_timestamps(true)
             .curves_list(val.curves)
             .sigalgs_list(val.sigalgs_list)
-            .cipher_list(val.cipher_list)
+            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
             .min_tls_version(val.min_tls_version)
             .max_tls_version(val.max_tls_version)
             .certificate_compressors(CERTIFICATE_COMPRESSORS);

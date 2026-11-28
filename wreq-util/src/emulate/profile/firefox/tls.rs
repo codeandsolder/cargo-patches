@@ -242,7 +242,7 @@ impl From<FirefoxTlsConfig> for TlsOptions {
         let mut builder = TlsOptions::builder()
             .curves_list(val.curves_list)
             .sigalgs_list(val.sigalgs_list)
-            .cipher_list(val.cipher_list)
+            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
             .session_ticket(val.session_ticket)
             .delegated_credentials(val.delegated_credentials)
             .record_size_limit(val.record_size_limit)

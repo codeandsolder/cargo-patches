@@ -130,3 +130,22 @@ fn no_browser_profile_explicitly_sets_an_empty_tls13_cipher_list() {
         );
     }
 }
+
+#[tokio::test]
+async fn every_browser_profile_builds_a_strict_native_connector() {
+    for &profile in Profile::VARIANTS {
+        let emulation = Emulation::builder().profile(profile).headers(false).build();
+        let native = emulation.into_emulation();
+        let options = native.tls_options.expect("TLS profile");
+        let legacy = options.cipher_list.expect("legacy cipher list");
+        assert!(
+            legacy.split(':').all(|suite| suite.contains("_WITH_")),
+            "{profile:?}: {legacy}"
+        );
+        wreq::Client::builder()
+            .no_proxy()
+            .emulation(Emulation::builder().profile(profile).headers(false).build())
+            .build()
+            .unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
+    }
+}

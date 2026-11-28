@@ -178,7 +178,7 @@ fn firefox150_and_later_remove_the_ecdsa_aes128_cbc_cipher() {
         .cipher_list
         .unwrap();
     let removed = "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA";
-    assert_eq!(previous.split(':').count(), 17);
+    assert_eq!(previous.split(':').count(), 14);
     assert!(previous.split(':').any(|cipher| cipher == removed));
     let expected = previous
         .split(':')
