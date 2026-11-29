@@ -26,3 +26,8 @@ legacy suites from the explicit TLS 1.3 order, preserving relative ordering.
 OkHttp 3.13 CCM names (unsupported by BTLS) were previously ignored and are
 removed from its declared list. Every profile is checked by constructing a
 real Wreq client.
+
+BoringSSL 0.20261105.0 couples signature-algorithm GREASE to the general
+GREASE switch. All Chrome profiles already enable general GREASE; remove
+the redundant independent Chrome setting. Older GREASE-enabled profiles
+now also send a GREASE signature algorithm.

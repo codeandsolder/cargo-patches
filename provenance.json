@@ -9,7 +9,7 @@
       "replacements": [
         {
           "from": "path = \"../..\"",
-          "to": "git = \"https://github.com/codeandsolder/wreq-exp.git\", rev = \"581a99d7097b5c8483e3a67dc511b12ca8fed351\"",
+          "to": "git = \"https://github.com/codeandsolder/wreq-exp.git\", rev = \"4848675b1c02e838ca40b6a4d5fbd07990805587\"",
           "count": 2
         }
       ]

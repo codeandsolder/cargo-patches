@@ -149,3 +149,19 @@ async fn every_browser_profile_builds_a_strict_native_connector() {
             .unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
     }
 }
+
+#[test]
+fn chrome_profiles_use_unified_grease_setting() {
+    for profile in [
+        Profile::Chrome149,
+        Profile::Chrome152,
+        Profile::Chrome153,
+        Profile::Chrome154,
+    ] {
+        let options = profile
+            .into_emulation()
+            .tls_options
+            .expect("Chrome TLS profile");
+        assert_eq!(options.grease_enabled, Some(true));
+    }
+}

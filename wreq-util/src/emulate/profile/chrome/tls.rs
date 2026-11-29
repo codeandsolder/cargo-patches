@@ -60,7 +60,6 @@ macro_rules! tls_options {
             .curves($curves)
             .sigalgs_list(NEW_SIGALGS_LIST)
             .trust_anchors($trust_anchors)
-            .grease_sigalgs_enabled(true)
             .alps_use_new_codepoint(true))
     };
 }
@@ -200,9 +199,6 @@ pub struct ChromeTlsConfig {
 
     #[builder(default, setter(strip_option))]
     trust_anchors: Option<Vec<u8>>,
-
-    #[builder(default, setter(strip_option))]
-    grease_sigalgs_enabled: Option<bool>,
 }
 
 impl From<ChromeTlsConfig> for TlsOptions {
@@ -226,9 +222,6 @@ impl From<ChromeTlsConfig> for TlsOptions {
             .build();
         if let Some(trust_anchors) = val.trust_anchors {
             opts.trust_anchors = Some(trust_anchors.into());
-        }
-        if let Some(enabled) = val.grease_sigalgs_enabled {
-            opts.grease_sigalgs_enabled = Some(enabled);
         }
         opts
     }
