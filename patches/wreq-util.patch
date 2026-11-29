@@ -40,10 +40,10 @@ index 2b18db1..c9a26a0 100644
 -btls-sys = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
 diff --git a/UPSTREAM.md b/UPSTREAM.md
 new file mode 100644
-index 0000000..5763f0e
+index 0000000..deb3a70
 --- /dev/null
 +++ b/UPSTREAM.md
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,33 @@
 +# Vendored wreq-util browser profile compatibility
 +
 +Source: https://github.com/0x676e67/wreq-util at `917d2581d6761a94db66466caa6c2eb4d4cdbd43`, Apache-2.0 (LICENSE).
@@ -72,6 +72,11 @@ index 0000000..5763f0e
 +OkHttp 3.13 CCM names (unsupported by BTLS) were previously ignored and are
 +removed from its declared list. Every profile is checked by constructing a
 +real Wreq client.
++
++BoringSSL 0.20261105.0 couples signature-algorithm GREASE to the general
++GREASE switch. All Chrome profiles already enable general GREASE; remove
++the redundant independent Chrome setting. Older GREASE-enabled profiles
++now also send a GREASE signature algorithm.
 diff --git a/src/emulate/profile.rs b/src/emulate/profile.rs
 index 11a98cc..2eb25a9 100644
 --- a/src/emulate/profile.rs
@@ -162,10 +167,28 @@ index 841c8a4..a47190a 100644
              .settings_order(settings_order!())
      };
 diff --git a/src/emulate/profile/chrome/tls.rs b/src/emulate/profile/chrome/tls.rs
-index 5f8786e..a280160 100644
+index 5f8786e..56fbf63 100644
 --- a/src/emulate/profile/chrome/tls.rs
 +++ b/src/emulate/profile/chrome/tls.rs
-@@ -213,15 +213,15 @@ impl From<ChromeTlsConfig> for TlsOptions {
+@@ -60,7 +60,6 @@ macro_rules! tls_options {
+             .curves($curves)
+             .sigalgs_list(NEW_SIGALGS_LIST)
+             .trust_anchors($trust_anchors)
+-            .grease_sigalgs_enabled(true)
+             .alps_use_new_codepoint(true))
+     };
+ }
+@@ -200,9 +199,6 @@ pub struct ChromeTlsConfig {
+ 
+     #[builder(default, setter(strip_option))]
+     trust_anchors: Option<Vec<u8>>,
+-
+-    #[builder(default, setter(strip_option))]
+-    grease_sigalgs_enabled: Option<bool>,
+ }
+ 
+ impl From<ChromeTlsConfig> for TlsOptions {
+@@ -213,23 +209,20 @@ impl From<ChromeTlsConfig> for TlsOptions {
              .enable_signed_cert_timestamps(true)
              .curves_list(val.curves)
              .sigalgs_list(val.sigalgs_list)
@@ -184,6 +207,14 @@ index 5f8786e..a280160 100644
              .certificate_compressors(CERTIFICATE_COMPRESSORS)
              .build();
          if let Some(trust_anchors) = val.trust_anchors {
+             opts.trust_anchors = Some(trust_anchors.into());
+         }
+-        if let Some(enabled) = val.grease_sigalgs_enabled {
+-            opts.grease_sigalgs_enabled = Some(enabled);
+-        }
+         opts
+     }
+ }
 diff --git a/src/emulate/profile/firefox/http2.rs b/src/emulate/profile/firefox/http2.rs
 index b7f18f7..4847d13 100644
 --- a/src/emulate/profile/firefox/http2.rs
@@ -402,10 +433,10 @@ index f8e5ca8..80650ed 100644
          .split(':')
 diff --git a/tests/profile_wire_compat.rs b/tests/profile_wire_compat.rs
 new file mode 100644
-index 0000000..27a8478
+index 0000000..36ee614
 --- /dev/null
 +++ b/tests/profile_wire_compat.rs
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,167 @@
 +//! Offline checks that browser profiles survive Wreq's new priority and TLS APIs.
 +
 +use wreq::{
@@ -555,5 +586,21 @@ index 0000000..27a8478
 +            .emulation(Emulation::builder().profile(profile).headers(false).build())
 +            .build()
 +            .unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
++    }
++}
++
++#[test]
++fn chrome_profiles_use_unified_grease_setting() {
++    for profile in [
++        Profile::Chrome149,
++        Profile::Chrome152,
++        Profile::Chrome153,
++        Profile::Chrome154,
++    ] {
++        let options = profile
++            .into_emulation()
++            .tls_options
++            .expect("Chrome TLS profile");
++        assert_eq!(options.grease_enabled, Some(true));
 +    }
 +}
