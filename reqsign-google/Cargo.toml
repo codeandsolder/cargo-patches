@@ -120,7 +120,7 @@ version = "3.3.3"
 
 [dev-dependencies.btls]
 git = "https://github.com/codeandsolder/btls-fast.git"
-rev = "53c46285a85742dc8c3ab48fbb66613da6b4a297"
+rev = "b3fff76884844d084ecd9e606abb9eb433234416"
 
 [dependencies.serde]
 version = "1"
