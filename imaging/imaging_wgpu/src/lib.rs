@@ -10,7 +10,7 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-use imaging::render::{ImageRenderer, RenderSource};
+use imaging::render::{BackendError, ImageRenderer, RenderSource};
 use std::boxed::Box;
 
 pub use wgpu;
@@ -134,14 +134,14 @@ pub enum TextureRendererError {
     /// Unsupported-feature failure.
     Unsupported(imaging::render::RenderUnsupportedError),
     /// Backend-specific rendering error.
-    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
+    Backend(Box<BackendError>),
 }
 
 impl TextureRendererError {
     /// Box a backend-specific error value.
     #[must_use]
-    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
-        Self::Backend(Box::new(error))
+    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
+        Self::Backend(error.into())
     }
 }
 

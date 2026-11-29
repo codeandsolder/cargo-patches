@@ -223,6 +223,14 @@ impl ImageBufferFormat {
     }
 }
 
+/// Backend error object. Browser GPU errors can hold thread-local JavaScript values.
+#[cfg(target_arch = "wasm32")]
+pub type BackendError = dyn core::error::Error + 'static;
+
+/// Backend error object. Native backends can transfer errors between threads.
+#[cfg(not(target_arch = "wasm32"))]
+pub type BackendError = dyn core::error::Error + Send + Sync + 'static;
+
 /// Shared image-rendering error type for image renderers.
 #[derive(Debug)]
 pub enum ImageRendererError {
@@ -235,14 +243,14 @@ pub enum ImageRendererError {
     /// GPU readback failure.
     Readback(GpuReadbackError),
     /// Backend-specific rendering error.
-    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
+    Backend(Box<BackendError>),
 }
 
 impl ImageRendererError {
     /// Box a backend-specific error value.
     #[must_use]
-    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
-        Self::Backend(Box::new(error))
+    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
+        Self::Backend(error.into())
     }
 }
 
