@@ -73,12 +73,34 @@ for absence of native TLS and the separate HMAC/SHA-256 crate.
 ## Shared imaging glyph atlas
 
 The `imaging-glyph-atlas` family imports the pinned Imaging workspace intact,
-with explicitly checked package manifests, alongside exact registry Glifo and
-Vello GPU versions. All consumers of Imaging's public types must select the
-same family revision. Its regression gate exercises ordinary GPU glyph reuse,
+with explicitly checked package manifests, alongside exact registry Glifo,
+Vello CPU and Vello GPU versions. Sibling path dependencies close the renderer
+family over one Glifo identity: applications need no root patch overrides for
+these three packages. All consumers of Imaging's public types must select the
+same family tag. Family validation resolves both CPU and GPU adapters without
+any root patches and asserts the single local identity of each atlas owner. Its regression gate exercises ordinary GPU glyph reuse,
 subpixel placement, retained-scene isolation, and leased glyph residency on a
 working WGPU adapter (Mesa Vulkan is sufficient). The atlas is populated on
 first use; fixed-cell consumers can pin just their required glyph subset.
+
+The Wayland modernization family also patches ui-events-winit 0.3.0 to
+stop implicitly enabling Winit's default features. Event conversion must not
+select the application windowing backends or a client-side decoration engine;
+the window host explicitly selects X11, Wayland and raw-window-handle support.
+
+The same family exposes Winit's owned Wayland connection for clipboard clients.
+Smithay clipboard uses that connection without reconstructing a raw display
+backend, reports worker initialization and selection errors, and preserves the
+primary-selection protocol's independent availability. The validation workspace
+checks the type boundary and that event translation cannot enable the old title
+renderer.
+
+Color glyphs use full-color PNG/BGRA strikes or color-layer vector rendering;
+monochrome embedded strikes cache coverage independently of the brush. The
+Hybrid sink applies non-default opacity/blend to isolated color glyphs and
+resolves uncached CPU pixmaps into scene-owned GPU textures before rendering.
+The regression fixtures cover PNG, COLR, raw BGRA and embedded coverage masks
+with both cached and retained rendering.
 
 ## Linux IPMI and clock dependency ownership
 

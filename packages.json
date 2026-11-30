@@ -22,7 +22,7 @@
       "replacements": [
         {
           "from": "path = \"../..\"",
-          "to": "git = \"https://github.com/codeandsolder/wreq-exp.git\", rev = \"aad8f97d78e40c4c9fc0ddbb0cf88af870f848ac\"",
+          "to": "git = \"https://github.com/codeandsolder/wreq-exp.git\", rev = \"4848675b1c02e838ca40b6a4d5fbd07990805587\"",
           "count": 2
         }
       ]
@@ -65,8 +65,8 @@
   "js-redox-deps": [
     {
       "name": "oxc_sourcemap",
-      "version": "10.0.0",
-      "checksum": "1ca9998ccb8eabb05099c5827ce983cca9f5dfc008c6c47d7dcc034cee301e91",
+      "version": "10.0.1",
+      "checksum": "3d35ba24711b3dbf3d1e0f41c59244e35be418042088ffee2f632c92b47820e4",
       "patch": "patches/oxc_sourcemap.patch"
     },
     {
@@ -216,6 +216,18 @@
       "version": "0.3.17",
       "checksum": "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078",
       "patch": "patches/wayland-backend.patch"
+    },
+    {
+      "name": "ui-events-winit",
+      "version": "0.3.0",
+      "checksum": "de12c5f7e256ff97aa9a710a5e2fb345bb59302c98d77a3d2f249100d92145d4",
+      "patch": "patches/ui-events-winit.patch"
+    },
+    {
+      "name": "smithay-clipboard",
+      "version": "0.7.3",
+      "checksum": "71704c03f739f7745053bde45fa203a46c58d25bc5c4efba1d9a60e9dba81226",
+      "patch": "patches/smithay-clipboard.patch"
     }
   ],
   "vtkio-xml-security": [
@@ -351,6 +363,18 @@
           "name": "imaging_vello_cpu",
           "manifest": "imaging_vello_cpu/Cargo.toml"
         }
+      ],
+      "replacements": [
+        {
+          "from": "glifo = { default-features = false, version = \"0.5.0\" }",
+          "to": "glifo = { default-features = false, path = \"../glifo\", version = \"0.5.0\" }",
+          "count": 1
+        },
+        {
+          "from": "vello_gpu = { default-features = false, version = \"0.4.0\" }",
+          "to": "vello_gpu = { default-features = false, path = \"../vello_gpu\", version = \"0.4.0\" }",
+          "count": 1
+        }
       ]
     },
     {
@@ -363,7 +387,42 @@
       "name": "vello_gpu",
       "version": "0.4.0",
       "checksum": "6a1f838f79b2ef62a4acc61057eca19ffadf496c36317093e2d6961836d6c92f",
-      "patch": "patches/vello_gpu.patch"
+      "patch": "patches/vello_gpu.patch",
+      "replacements": [
+        {
+          "from": "[dependencies.glifo]\nversion = \"0.5.0\"",
+          "to": "[dependencies.glifo]\npath = \"../glifo\"\nversion = \"0.5.0\"",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "vello_cpu",
+      "version": "0.4.0",
+      "checksum": "5d6b3db720c5d3aa8783cb1c042d8a77142df70bd0f742dc9005f6d6efe33ebf",
+      "patch": "patches/vello_cpu.patch"
+    }
+  ],
+  "cadmpeg-compression": [
+    {
+      "name": "cadmpeg-core",
+      "version": "0.6.12",
+      "checksum": "5f5b7d2834b48bd9929f8428bd511ca5e03d331d36e5f4fbcf20e93fde8e3498",
+      "patch": "patches/cadmpeg-core.patch"
+    },
+    {
+      "name": "cadmpeg-container",
+      "version": "0.6.12",
+      "checksum": "f4ba0d9c310f46c3c626b1ec5b9e1a4db113eb711b65cd4ee4b41b53ac7742b1",
+      "patch": "patches/cadmpeg-container.patch"
+    }
+  ],
+  "axum-websocket": [
+    {
+      "name": "axum",
+      "version": "0.8.9",
+      "checksum": "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90",
+      "patch": "patches/axum.patch"
     }
   ]
 }

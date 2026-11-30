@@ -40,10 +40,10 @@ index 2b18db1..c9a26a0 100644
 -btls-sys = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
 diff --git a/UPSTREAM.md b/UPSTREAM.md
 new file mode 100644
-index 0000000..ef12633
+index 0000000..deb3a70
 --- /dev/null
 +++ b/UPSTREAM.md
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,33 @@
 +# Vendored wreq-util browser profile compatibility
 +
 +Source: https://github.com/0x676e67/wreq-util at `917d2581d6761a94db66466caa6c2eb4d4cdbd43`, Apache-2.0 (LICENSE).
@@ -66,8 +66,19 @@ index 0000000..ef12633
 +Wreq is a path dependency on the repository root, so compatibility changes
 +are checked against exactly the Wreq implementation used by downstream tools.
 +Preserve all browser and platform variants; do not substitute partial profiles.
++
++The strict BTLS legacy cipher API rejects TLS 1.3 suites. All profiles split
++legacy suites from the explicit TLS 1.3 order, preserving relative ordering.
++OkHttp 3.13 CCM names (unsupported by BTLS) were previously ignored and are
++removed from its declared list. Every profile is checked by constructing a
++real Wreq client.
++
++BoringSSL 0.20261105.0 couples signature-algorithm GREASE to the general
++GREASE switch. All Chrome profiles already enable general GREASE; remove
++the redundant independent Chrome setting. Older GREASE-enabled profiles
++now also send a GREASE signature algorithm.
 diff --git a/src/emulate/profile.rs b/src/emulate/profile.rs
-index 11a98cc..ff9f5d6 100644
+index 11a98cc..2eb25a9 100644
 --- a/src/emulate/profile.rs
 +++ b/src/emulate/profile.rs
 @@ -13,12 +13,12 @@ use wreq::{
@@ -87,7 +98,7 @@ index 11a98cc..ff9f5d6 100644
      },
  };
  
-@@ -27,6 +27,28 @@ use super::{
+@@ -27,6 +27,45 @@ use super::{
      compress::{BrotliCompressor, ZlibCompressor, ZstdCompressor},
  };
  
@@ -111,6 +122,23 @@ index 11a98cc..ff9f5d6 100644
 +            _ => None,
 +        })
 +        .collect()
++}
++
++/// Keep the declared legacy cipher order while separating TLS 1.3 suites.
++/// Profile constants contain only ciphers supported by the native provider.
++fn legacy_ciphers_in_wire_order(cipher_list: &str) -> String {
++    cipher_list
++        .split(':')
++        .filter(|suite| {
++            !matches!(
++                *suite,
++                "TLS_AES_128_GCM_SHA256"
++                    | "TLS_AES_256_GCM_SHA384"
++                    | "TLS_CHACHA20_POLY1305_SHA256"
++            )
++        })
++        .collect::<Vec<_>>()
++        .join(":")
 +}
 +
  fn build_standard_emulation(
@@ -139,13 +167,33 @@ index 841c8a4..a47190a 100644
              .settings_order(settings_order!())
      };
 diff --git a/src/emulate/profile/chrome/tls.rs b/src/emulate/profile/chrome/tls.rs
-index 5f8786e..3c404bf 100644
+index 5f8786e..56fbf63 100644
 --- a/src/emulate/profile/chrome/tls.rs
 +++ b/src/emulate/profile/chrome/tls.rs
-@@ -214,14 +214,14 @@ impl From<ChromeTlsConfig> for TlsOptions {
+@@ -60,7 +60,6 @@ macro_rules! tls_options {
+             .curves($curves)
+             .sigalgs_list(NEW_SIGALGS_LIST)
+             .trust_anchors($trust_anchors)
+-            .grease_sigalgs_enabled(true)
+             .alps_use_new_codepoint(true))
+     };
+ }
+@@ -200,9 +199,6 @@ pub struct ChromeTlsConfig {
+ 
+     #[builder(default, setter(strip_option))]
+     trust_anchors: Option<Vec<u8>>,
+-
+-    #[builder(default, setter(strip_option))]
+-    grease_sigalgs_enabled: Option<bool>,
+ }
+ 
+ impl From<ChromeTlsConfig> for TlsOptions {
+@@ -213,23 +209,20 @@ impl From<ChromeTlsConfig> for TlsOptions {
+             .enable_signed_cert_timestamps(true)
              .curves_list(val.curves)
              .sigalgs_list(val.sigalgs_list)
-             .cipher_list(val.cipher_list)
+-            .cipher_list(val.cipher_list)
++            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
 +            .tls13_cipher_list(tls13_ciphers_in_wire_order(val.cipher_list))
              .min_tls_version(TlsVersion::TLS_1_2)
              .max_tls_version(TlsVersion::TLS_1_3)
@@ -159,6 +207,14 @@ index 5f8786e..3c404bf 100644
              .certificate_compressors(CERTIFICATE_COMPRESSORS)
              .build();
          if let Some(trust_anchors) = val.trust_anchors {
+             opts.trust_anchors = Some(trust_anchors.into());
+         }
+-        if let Some(enabled) = val.grease_sigalgs_enabled {
+-            opts.grease_sigalgs_enabled = Some(enabled);
+-        }
+         opts
+     }
+ }
 diff --git a/src/emulate/profile/firefox/http2.rs b/src/emulate/profile/firefox/http2.rs
 index b7f18f7..4847d13 100644
 --- a/src/emulate/profile/firefox/http2.rs
@@ -216,10 +272,16 @@ index b7f18f7..4847d13 100644
      };
  }
 diff --git a/src/emulate/profile/firefox/tls.rs b/src/emulate/profile/firefox/tls.rs
-index 0c4e9c4..4806cb3 100644
+index 0c4e9c4..1dab802 100644
 --- a/src/emulate/profile/firefox/tls.rs
 +++ b/src/emulate/profile/firefox/tls.rs
-@@ -247,7 +247,7 @@ impl From<FirefoxTlsConfig> for TlsOptions {
+@@ -242,12 +242,12 @@ impl From<FirefoxTlsConfig> for TlsOptions {
+         let mut builder = TlsOptions::builder()
+             .curves_list(val.curves_list)
+             .sigalgs_list(val.sigalgs_list)
+-            .cipher_list(val.cipher_list)
++            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
+             .session_ticket(val.session_ticket)
              .delegated_credentials(val.delegated_credentials)
              .record_size_limit(val.record_size_limit)
              .enable_ocsp_stapling(true)
@@ -242,7 +304,7 @@ index 0c4e9c4..4806cb3 100644
          if let Some(key_shares) = val.key_shares {
              builder = builder.key_shares(key_shares)
 diff --git a/src/emulate/profile/okhttp.rs b/src/emulate/profile/okhttp.rs
-index 11342ab..7e8174a 100644
+index 11342ab..92d1544 100644
 --- a/src/emulate/profile/okhttp.rs
 +++ b/src/emulate/profile/okhttp.rs
 @@ -48,15 +48,21 @@ struct OkHttpTlsConfig {
@@ -254,7 +316,8 @@ index 11342ab..7e8174a 100644
              .enable_ocsp_stapling(true)
              .curves_list(val.curves)
              .sigalgs_list(val.sigalgs_list)
-             .cipher_list(val.cipher_list)
+-            .cipher_list(val.cipher_list)
++            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
              .min_tls_version(TlsVersion::TLS_1_2)
 -            .max_tls_version(TlsVersion::TLS_1_3)
 -            .aes_hw_override(true)
@@ -271,6 +334,15 @@ index 11342ab..7e8174a 100644
      }
  }
  
+@@ -178,8 +184,6 @@ mod_generator!(
+         "TLS_AES_128_GCM_SHA256",
+         "TLS_AES_256_GCM_SHA384",
+         "TLS_CHACHA20_POLY1305_SHA256",
+-        "TLS_AES_128_CCM_SHA256",
+-        "TLS_AES_256_CCM_8_SHA256",
+         "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+         "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+         "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
 diff --git a/src/emulate/profile/opera/http2.rs b/src/emulate/profile/opera/http2.rs
 index 070d50a..ddc27dd 100644
 --- a/src/emulate/profile/opera/http2.rs
@@ -294,13 +366,15 @@ index 070d50a..ddc27dd 100644
              .settings_order(settings_order!())
              .build()
 diff --git a/src/emulate/profile/opera/tls.rs b/src/emulate/profile/opera/tls.rs
-index 434352c..f613dbd 100644
+index 434352c..332ca26 100644
 --- a/src/emulate/profile/opera/tls.rs
 +++ b/src/emulate/profile/opera/tls.rs
-@@ -83,14 +83,14 @@ impl From<OperaTlsConfig> for TlsOptions {
+@@ -82,15 +82,15 @@ impl From<OperaTlsConfig> for TlsOptions {
+             .enable_signed_cert_timestamps(true)
              .curves_list(val.curves)
              .sigalgs_list(val.sigalgs_list)
-             .cipher_list(val.cipher_list)
+-            .cipher_list(val.cipher_list)
++            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
 +            .tls13_cipher_list(tls13_ciphers_in_wire_order(val.cipher_list))
              .min_tls_version(TlsVersion::TLS_1_2)
              .max_tls_version(TlsVersion::TLS_1_3)
@@ -315,7 +389,7 @@ index 434352c..f613dbd 100644
              .build()
      }
 diff --git a/src/emulate/profile/safari/tls.rs b/src/emulate/profile/safari/tls.rs
-index a412a8d..0439bbc 100644
+index a412a8d..8e50ad5 100644
 --- a/src/emulate/profile/safari/tls.rs
 +++ b/src/emulate/profile/safari/tls.rs
 @@ -160,18 +160,20 @@ pub struct SafariTlsConfig {
@@ -331,7 +405,8 @@ index a412a8d..0439bbc 100644
 -            .preserve_tls13_cipher_list(val.preserve_tls13_cipher_list)
              .curves_list(val.curves)
              .sigalgs_list(val.sigalgs_list)
-             .cipher_list(val.cipher_list)
+-            .cipher_list(val.cipher_list)
++            .cipher_list(legacy_ciphers_in_wire_order(val.cipher_list))
              .min_tls_version(val.min_tls_version)
              .max_tls_version(val.max_tls_version)
 -            .certificate_compressors(CERTIFICATE_COMPRESSORS)
@@ -343,12 +418,25 @@ index a412a8d..0439bbc 100644
 +        builder.build()
      }
  }
+diff --git a/tests/emulate_firefox.rs b/tests/emulate_firefox.rs
+index f8e5ca8..80650ed 100644
+--- a/tests/emulate_firefox.rs
++++ b/tests/emulate_firefox.rs
+@@ -178,7 +178,7 @@ fn firefox150_and_later_remove_the_ecdsa_aes128_cbc_cipher() {
+         .cipher_list
+         .unwrap();
+     let removed = "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA";
+-    assert_eq!(previous.split(':').count(), 17);
++    assert_eq!(previous.split(':').count(), 14);
+     assert!(previous.split(':').any(|cipher| cipher == removed));
+     let expected = previous
+         .split(':')
 diff --git a/tests/profile_wire_compat.rs b/tests/profile_wire_compat.rs
 new file mode 100644
-index 0000000..8b8f517
+index 0000000..36ee614
 --- /dev/null
 +++ b/tests/profile_wire_compat.rs
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,167 @@
 +//! Offline checks that browser profiles survive Wreq's new priority and TLS APIs.
 +
 +use wreq::{
@@ -479,5 +567,40 @@ index 0000000..8b8f517
 +                .is_none_or(|list| !list.is_empty()),
 +            "profile {profile:?} supplied an explicit empty TLS 1.3 cipher list"
 +        );
++    }
++}
++
++#[tokio::test]
++async fn every_browser_profile_builds_a_strict_native_connector() {
++    for &profile in Profile::VARIANTS {
++        let emulation = Emulation::builder().profile(profile).headers(false).build();
++        let native = emulation.into_emulation();
++        let options = native.tls_options.expect("TLS profile");
++        let legacy = options.cipher_list.expect("legacy cipher list");
++        assert!(
++            legacy.split(':').all(|suite| suite.contains("_WITH_")),
++            "{profile:?}: {legacy}"
++        );
++        wreq::Client::builder()
++            .no_proxy()
++            .emulation(Emulation::builder().profile(profile).headers(false).build())
++            .build()
++            .unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
++    }
++}
++
++#[test]
++fn chrome_profiles_use_unified_grease_setting() {
++    for profile in [
++        Profile::Chrome149,
++        Profile::Chrome152,
++        Profile::Chrome153,
++        Profile::Chrome154,
++    ] {
++        let options = profile
++            .into_emulation()
++            .tls_options
++            .expect("Chrome TLS profile");
++        assert_eq!(options.grease_enabled, Some(true));
 +    }
 +}
