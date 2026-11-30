@@ -101,3 +101,26 @@ Hybrid sink applies non-default opacity/blend to isolated color glyphs and
 resolves uncached CPU pixmaps into scene-owned GPU textures before rendering.
 The regression fixtures cover PNG, COLR, raw BGRA and embedded coverage masks
 with both cached and retained rendering.
+
+## Linux IPMI and clock dependency ownership
+
+The `ipmi-transports` family implements its local Linux file transport using
+Rustix poll and typed ioctls instead of Nix. The raw UAPI message layouts use
+C `long` for sequence IDs, a full generic address buffer and bounded owned
+response slices. Its validation compares sizes, field offsets and ioctl
+opcodes with the native Linux headers and exercises real poll/error behavior
+without requiring a BMC. Remote RMCP and timestamp feature selection remains
+independent. The same family validates fixed IPMI SDR linearization wire codes,
+signed 10-bit coefficients, analog reading formats, and truncated or malformed
+sensor records; fixed engineering values are exposed as f64, and dynamic/OEM
+conversions without reading-specific factors are rejected rather than fabricated. SDR iteration is
+fallible and cycle-safe; the independent cursor permits interleaved sensor
+reads and per-command deadlines. Sensor commands retain the owner logical
+unit rather than always selecting LUN zero.
+
+The `rtime-clock` family makes the clock-control backends optional through
+`clock-backends` (enabled by default). Consumers needing only `adjtime` and
+`adjtimex` can disable default features, retaining the upstream audited libc
+FFI without pulling in the Nix-based clock and PTP backends or rtime-core.
+Both minimal and full feature configurations exercise read-only clock access
+and the minimal configuration is checked for its exact dependency boundary.
