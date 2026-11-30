@@ -266,8 +266,8 @@ pub trait IpmiCommand: Into<Message> {
     /// provided `data`, assuming a successful completion code.
     fn parse_success_response(data: &[u8]) -> Result<Self::Output, Self::Error>;
 
-    /// Get the intended target [`Address`] and [`Channel`] for this command.
-    fn target(&self) -> Option<(Address, Channel)> {
-        None
+    /// Get the intended target, including the logical unit, for this command.
+    fn target(&self) -> RequestTargetAddress {
+        RequestTargetAddress::Bmc(LogicalUnit::Zero)
     }
 }

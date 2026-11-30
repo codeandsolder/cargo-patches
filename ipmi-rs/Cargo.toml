@@ -37,7 +37,7 @@ repository = "https://github.com/datdenkikniet/ipmi-rs"
 
 [features]
 default = ["unix-file", "rmcp", "md5", "timestamp-format"]
-unix-file = ["dep:nix"]
+unix-file = ["dep:rustix"]
 rmcp = ["dep:aes", "dep:cbc", "dep:getrandom", "dep:hmac", "dep:rand", "dep:sha1"]
 md5 = ["rmcp", "dep:md5"]
 timestamp-format = ["ipmi-rs-core/time"]
@@ -110,17 +110,13 @@ version = "0.4"
 version = "0.8"
 optional = true
 
-[dependencies.nix]
-version = "0.31"
-features = [
-    "ioctl",
-    "poll",
-]
-optional = true
-default-features = false
-
 [dependencies.rand]
 version = "0.8.5"
+optional = true
+
+[dependencies.rustix]
+version = "1.1"
+features = ["event"]
 optional = true
 
 [dependencies.sha1]

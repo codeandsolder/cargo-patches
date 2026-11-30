@@ -1,5 +1,5 @@
 use crate::{
-    connection::{Address, Channel, IpmiCommand, Message, NotEnoughData},
+    connection::{Address, IpmiCommand, Message, NotEnoughData, RequestTargetAddress},
     storage::sdr::record::{SensorKey, SensorNumber},
 };
 
@@ -37,24 +37,25 @@ impl RawSensorReading {
 
 pub struct GetSensorReading {
     sensor_number: SensorNumber,
-    address: Address,
-    channel: Channel,
+    target: RequestTargetAddress,
 }
 
 impl GetSensorReading {
-    pub fn new(sensor_number: SensorNumber, address: Address, channel: Channel) -> Self {
+    pub fn new(sensor_number: SensorNumber, target: RequestTargetAddress) -> Self {
         Self {
             sensor_number,
-            address,
-            channel,
+            target,
         }
     }
 
     pub fn for_sensor_key(value: &SensorKey) -> Self {
         Self {
             sensor_number: value.sensor_number,
-            address: Address(value.owner_id.into()),
-            channel: value.owner_channel,
+            target: RequestTargetAddress::BmcOrIpmb(
+                Address(value.owner_id.into()),
+                value.owner_channel,
+                value.owner_lun,
+            ),
         }
     }
 }
@@ -78,7 +79,23 @@ impl IpmiCommand for GetSensorReading {
         RawSensorReading::parse(data).ok_or(NotEnoughData)
     }
 
-    fn target(&self) -> Option<(Address, Channel)> {
-        Some((self.address, self.channel))
+    fn target(&self) -> RequestTargetAddress {
+        self.target
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::{Channel, LogicalUnit};
+
+    #[test]
+    fn sensor_owner_logical_unit_is_preserved_in_command_target() {
+        let key = SensorKey::parse(&[0x20, 0x02, 0x04]).expect("sensor key");
+        let command = GetSensorReading::for_sensor_key(&key);
+        assert_eq!(
+            command.target(),
+            RequestTargetAddress::BmcOrIpmb(Address(0x20), Channel::Primary, LogicalUnit::Two),
+        );
     }
 }

@@ -57,7 +57,7 @@ impl IpmiCommand for GetDeviceSdr {
     type Error = (RecordParseError, Option<RecordId>);
 
     fn parse_success_response(data: &[u8]) -> Result<Self::Output, Self::Error> {
-        if data.len() < 9 {
+        if data.len() < 2 {
             return Err((RecordParseError::NotEnoughData, None));
         }
 
@@ -77,7 +77,8 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     pub fn parse(data: &[u8]) -> Result<Self, RecordParseError> {
-        let next_entry = RecordId::new_raw(u16::from_le_bytes([data[0], data[1]]));
+        let next = data.get(..2).ok_or(RecordParseError::NotEnoughData)?;
+        let next_entry = RecordId::new_raw(u16::from_le_bytes([next[0], next[1]]));
         let data = &data[2..];
         Record::parse(data).map(|record| Self { next_entry, record })
     }

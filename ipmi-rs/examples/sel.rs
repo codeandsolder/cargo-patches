@@ -195,6 +195,13 @@ fn build_sensor_lookup(ipmi: &mut IpmiConnectionEnum) -> SensorLookup {
     log::info!("Loading SDR records for sensor name lookup...");
 
     for record in ipmi.sdrs() {
+        let record = match record {
+            Ok(record) => record,
+            Err(error) => {
+                log::error!("SDR lookup failed: {error}");
+                continue;
+            }
+        };
         let (_sensor_type, _sensor_number, sensor_key) = match &record.contents {
             RecordContents::FullSensor(full) => (
                 u8::from(*full.ty()),

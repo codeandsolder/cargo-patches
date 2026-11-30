@@ -25,11 +25,11 @@ use super::{event_reading_type_code::EventReadingTypeCodes, RecordId, SensorType
 #[derive(Debug)]
 pub struct Value {
     units: SensorUnits,
-    value: f32,
+    value: f64,
 }
 
 impl Value {
-    pub fn new(units: SensorUnits, value: f32) -> Self {
+    pub fn new(units: SensorUnits, value: f64) -> Self {
         Self { units, value }
     }
 
@@ -558,10 +558,9 @@ impl From<u8> for Linearization {
             6 => Self::Exp2,
             7 => Self::OneOverX,
             8 => Self::Sqr,
-            9 => Self::Sqrt,
-            10 => Self::Cube,
-            11 => Self::Sqrt,
-            12 => Self::CubeRoot,
+            9 => Self::Cube,
+            10 => Self::Sqrt,
+            11 => Self::CubeRoot,
             0x71..=0x7F => Self::Oem(value),
             v => Self::Unknown(v),
         }
@@ -618,7 +617,9 @@ impl<'a> TryFrom<TypeLengthRaw<'a>> for SensorId {
 
         let length = value & 0x1F;
 
-        let data = &data[..(length as usize).min(data.len())];
+        let data = data
+            .get(..usize::from(length))
+            .ok_or(ParseError::NotEnoughData)?;
 
         let id = match type_code {
             0b00 => SensorId::Unicode(
@@ -865,7 +866,7 @@ impl SensorRecordCommon {
     /// You _must_ remember to [`SensorRecordCommon::set_id`] once the ID of the
     /// record has been parsed.
     pub(crate) fn parse_without_id(record_data: &[u8]) -> Result<(Self, &[u8]), ParseError> {
-        if record_data.len() < 17 {
+        if record_data.len() < 18 {
             return Err(ParseError::NotEnoughData);
         }
 

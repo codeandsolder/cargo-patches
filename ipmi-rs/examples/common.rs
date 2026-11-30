@@ -27,12 +27,16 @@ enum SdrIterInner<'a> {
 }
 
 impl Iterator for SdrIterInner<'_> {
-    type Item = sdr::Record;
+    type Item = std::io::Result<sdr::Record>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            SdrIterInner::Rmcp(rmcp) => rmcp.next(),
-            SdrIterInner::File(file) => file.next(),
+            SdrIterInner::Rmcp(rmcp) => rmcp
+                .next()
+                .map(|result| result.map_err(|error| std::io::Error::other(format!("{error:?}")))),
+            SdrIterInner::File(file) => file
+                .next()
+                .map(|result| result.map_err(|error| std::io::Error::other(format!("{error:?}")))),
         }
     }
 }
@@ -68,7 +72,7 @@ impl IpmiConnectionEnum {
         }
     }
 
-    pub fn sdrs(&mut self) -> impl Iterator<Item = sdr::Record> + '_ {
+    pub fn sdrs(&mut self) -> impl Iterator<Item = std::io::Result<sdr::Record>> + '_ {
         match self {
             IpmiConnectionEnum::Rmcp(rmcp) => SdrIterInner::Rmcp(rmcp.sdrs()),
             IpmiConnectionEnum::File(file) => SdrIterInner::File(file.sdrs()),

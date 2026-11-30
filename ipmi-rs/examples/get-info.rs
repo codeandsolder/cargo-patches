@@ -85,7 +85,7 @@ fn main() -> std::io::Result<()> {
             progress_bar.inc(1);
             v
         })
-        .collect::<Vec<_>>();
+        .collect::<std::io::Result<Vec<_>>>()?;
 
     progress_bar.finish();
 

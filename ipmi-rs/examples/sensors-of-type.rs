@@ -48,6 +48,8 @@ fn main() -> std::io::Result<()> {
 
     let sdrs_of_type: Vec<Record> = ipmi
         .sdrs()
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|s| {
             s.common_data()
                 .map(|c| sensor_types.contains(&c.ty))

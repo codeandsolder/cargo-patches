@@ -46,11 +46,7 @@ impl DirectionalSensor for FullSensorRecord {
 
 impl FullSensorRecord {
     pub fn parse(record_data: &[u8]) -> Result<Self, ParseError> {
-        if record_data.len() < 15 {
-            return Err(ParseError::NotEnoughData);
-        }
-
-        let sensor_units_1 = record_data[15];
+        let sensor_units_1 = *record_data.get(15).ok_or(ParseError::NotEnoughData)?;
 
         let analog_data_format = match (sensor_units_1 >> 6) & 0x03 {
             0b00 => Some(DataFormat::Unsigned),
@@ -62,7 +58,7 @@ impl FullSensorRecord {
 
         let (mut common, record_data) = SensorRecordCommon::parse_without_id(record_data)?;
 
-        if record_data.len() < 24 {
+        if record_data.len() < 25 {
             return Err(ParseError::NotEnoughData);
         }
 
@@ -77,7 +73,7 @@ impl FullSensorRecord {
             0
         };
 
-        let m = i16::from_le_bytes([m_lsb, m_sign | (m_msb_tolerance >> 6) & 0x1]);
+        let m = i16::from_le_bytes([m_lsb, m_sign | (m_msb_tolerance >> 6)]);
 
         let tolerance = m_msb_tolerance & 0x3F;
 
@@ -93,10 +89,8 @@ impl FullSensorRecord {
 
         let accuracy_msb_accuracy_exp_sensor_dir = record_data[5];
 
-        let accuracy = u16::from_le_bytes([
-            (accuracy_msb_accuracy_exp_sensor_dir >> 4) & 0xF,
-            (b_msb_accuracy_lsb & 0x3F),
-        ]);
+        let accuracy = (u16::from(accuracy_msb_accuracy_exp_sensor_dir >> 4) << 6)
+            | u16::from(b_msb_accuracy_lsb & 0x3f);
 
         let accuracy_exponent = (accuracy_msb_accuracy_exp_sensor_dir >> 2) & 0x3;
 
@@ -217,21 +211,44 @@ impl FullSensorRecord {
         }
     }
 
-    fn convert(&self, value: u8) -> Option<Value> {
-        let m = self.m as f32;
-        let b = self.b as f32 * 10f32.powf(self.b_exponent as f32);
-        let result_mul = 10f32.powf(self.result_exponent as f32);
-        let format = self.analog_data_format?;
-
-        let value = match format {
-            DataFormat::Unsigned => value as f32,
-            DataFormat::OnesComplement => !value as i8 as f32,
-            DataFormat::TwosComplement => value as i8 as f32,
+    /// Convert a raw analog reading to its engineering value using IPMI 2.0
+    /// table 43-1 and the record's linearization function. Dynamic/OEM
+    /// conversions requiring additional reading factors are not represented
+    /// by the fixed SDR coefficients and return None.
+    pub fn numeric_reading(&self, value: u8) -> Option<f64> {
+        let raw = match self.analog_data_format? {
+            DataFormat::Unsigned => f64::from(value),
+            DataFormat::OnesComplement if value & 0x80 != 0 => -f64::from(!value),
+            DataFormat::OnesComplement => f64::from(value),
+            DataFormat::TwosComplement => f64::from(value as i8),
         };
+        let scaled = f64::from(self.m).mul_add(
+            raw,
+            f64::from(self.b) * 10_f64.powi(i32::from(self.b_exponent)),
+        ) * 10_f64.powi(i32::from(self.result_exponent));
+        let result = match self.linearization {
+            Linearization::Linear => scaled,
+            Linearization::Ln => scaled.ln(),
+            Linearization::Log10 => scaled.log10(),
+            Linearization::Log2 => scaled.log2(),
+            Linearization::E => scaled.exp(),
+            Linearization::Exp10 => 10_f64.powf(scaled),
+            Linearization::Exp2 => scaled.exp2(),
+            Linearization::OneOverX => scaled.recip(),
+            Linearization::Sqr => scaled * scaled,
+            Linearization::Cube => scaled * scaled * scaled,
+            Linearization::Sqrt => scaled.sqrt(),
+            Linearization::CubeRoot => scaled.cbrt(),
+            Linearization::Oem(_) | Linearization::Unknown(_) => return None,
+        };
+        result.is_finite().then_some(result)
+    }
 
-        let value = (m * value + b) * result_mul;
-
-        Some(Value::new(self.common().sensor_units, value))
+    fn convert(&self, value: u8) -> Option<Value> {
+        Some(Value::new(
+            self.common().sensor_units,
+            self.numeric_reading(value)?,
+        ))
     }
 
     pub fn display_reading(&self, value: u8) -> Option<String> {
@@ -290,5 +307,87 @@ impl FullSensorRecord {
     pub fn negative_going_threshold_hysteresis(&self) -> Option<Value> {
         let value = self.negative_going_threshold_hysteresis_value?;
         self.convert(value.get())
+    }
+}
+
+#[cfg(test)]
+mod numeric_tests {
+    use super::*;
+
+    fn record(linearization: u8) -> [u8; 43] {
+        let mut bytes = [0; 43];
+        bytes[7] = 1; // temperature
+        bytes[8] = 1; // threshold
+        bytes[18] = linearization;
+        bytes[19] = 1; // M = 1
+        bytes[42] = 0xc0; // empty 8-bit ID
+        bytes
+    }
+
+    #[test]
+    fn fixed_linearizations_match_ipmi_wire_codes() {
+        for (code, raw, expected) in [
+            (0, 7, 7.0),
+            (1, 1, 0.0),
+            (2, 100, 2.0),
+            (3, 8, 3.0),
+            (4, 0, 1.0),
+            (5, 2, 100.0),
+            (6, 3, 8.0),
+            (7, 2, 0.5),
+            (8, 3, 9.0),
+            (9, 2, 8.0),
+            (10, 9, 3.0),
+            (11, 8, 2.0),
+        ] {
+            let sensor = FullSensorRecord::parse(&record(code)).expect("fixture");
+            let actual = sensor.numeric_reading(raw).expect("finite value");
+            assert!((actual - expected).abs() < 1e-12, "code {code}: {actual}");
+        }
+        for code in [12, 0x70, 0x71, 0x7f] {
+            let sensor = FullSensorRecord::parse(&record(code)).expect("fixture");
+            assert_eq!(sensor.numeric_reading(1), None);
+        }
+        let sensor = FullSensorRecord::parse(&record(7)).expect("fixture");
+        assert_eq!(sensor.numeric_reading(0), None);
+    }
+
+    #[test]
+    fn signed_coefficients_and_readings_preserve_ipmi_bit_fields() {
+        let mut bytes = record(0);
+        bytes[19] = 0xff;
+        bytes[20] = 0xc0; // M = -1, not -513
+        bytes[21] = 0;
+        bytes[22] = 0x80 | 0x15; // B = -512; accuracy low bits
+        bytes[23] = 0xa0; // accuracy high bits
+        let sensor = FullSensorRecord::parse(&bytes).expect("fixture");
+        assert_eq!(sensor.m, -1);
+        assert_eq!(sensor.b, -512);
+        assert_eq!(sensor.accuracy, 0x295);
+        assert_eq!(sensor.numeric_reading(2), Some(-514.0));
+
+        let mut bytes = record(0);
+        bytes[15] = 0x40; // ones' complement
+        let sensor = FullSensorRecord::parse(&bytes).expect("fixture");
+        assert_eq!(sensor.numeric_reading(7), Some(7.0));
+        assert_eq!(sensor.numeric_reading(0xfe), Some(-1.0));
+        assert_eq!(sensor.numeric_reading(0xff), Some(0.0));
+        bytes[15] = 0x80; // two's complement
+        let sensor = FullSensorRecord::parse(&bytes).expect("fixture");
+        assert_eq!(sensor.numeric_reading(0x80), Some(-128.0));
+    }
+
+    #[test]
+    fn truncated_records_and_id_strings_return_parse_errors() {
+        let bytes = record(0);
+        for len in 0..bytes.len() {
+            assert!(
+                FullSensorRecord::parse(&bytes[..len]).is_err(),
+                "length {len}"
+            );
+        }
+        let mut bytes = bytes;
+        bytes[42] = 0xc2;
+        assert!(FullSensorRecord::parse(&bytes).is_err());
     }
 }

@@ -18,7 +18,7 @@ mod error;
 pub use error::IpmiError;
 
 use ipmi_rs_core::{
-    connection::{CompletionErrorCode, IpmiCommand, LogicalUnit, Request, RequestTargetAddress},
+    connection::{CompletionErrorCode, IpmiCommand, Request},
     storage::sdr::{self, Record as SdrRecord},
 };
 
@@ -56,7 +56,7 @@ where
     pub fn sdrs(&mut self) -> SdrIter<'_, CON> {
         SdrIter {
             ipmi: self,
-            next_id: Some(sdr::RecordId::FIRST),
+            cursor: SdrCursor::new(),
         }
     }
 
@@ -67,10 +67,7 @@ where
     where
         CMD: IpmiCommand,
     {
-        let target_address = match request.target() {
-            Some((a, c)) => RequestTargetAddress::BmcOrIpmb(a, c, LogicalUnit::Zero),
-            None => RequestTargetAddress::Bmc(LogicalUnit::Zero),
-        };
+        let target_address = request.target();
 
         let message = request.into();
         let (message_netfn, message_cmd) = (message.netfn(), message.cmd());
@@ -118,59 +115,204 @@ where
     }
 }
 
-pub struct SdrIter<'ipmi, CON> {
-    ipmi: &'ipmi mut Ipmi<CON>,
-    next_id: Option<sdr::RecordId>,
+/// A failed SDR read, including the record identity and original command error.
+#[derive(Debug)]
+pub enum SdrError<E> {
+    Command {
+        record_id: sdr::RecordId,
+        error: IpmiError<E, (sdr::RecordParseError, Option<sdr::RecordId>)>,
+    },
+    Cycle(sdr::RecordId),
+    UnexpectedRecordId {
+        requested: sdr::RecordId,
+        received: sdr::RecordId,
+    },
 }
 
-impl<T> Iterator for SdrIter<'_, T>
-where
-    T: connection::IpmiConnection,
-{
-    type Item = SdrRecord;
+/// Fallible, cycle-safe SDR traversal. This cursor owns no transport borrow,
+/// allowing callers to read sensor values or adjust deadlines between records.
+#[derive(Debug)]
+pub struct SdrCursor {
+    next_id: Option<sdr::RecordId>,
+    visited: std::collections::HashSet<u16>,
+}
+
+impl Default for SdrCursor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SdrCursor {
+    pub fn new() -> Self {
+        Self {
+            next_id: Some(sdr::RecordId::FIRST),
+            visited: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Fetch one record or report one error. Recoverable parse failures advance
+    /// to the next ID; transport failures and cycles end the traversal.
+    pub fn next<CON: connection::IpmiConnection>(
+        &mut self,
+        ipmi: &mut Ipmi<CON>,
+    ) -> Option<Result<SdrRecord, SdrError<CON::Error>>> {
+        let current = self.next_id.take()?;
+        if current.is_last() {
+            return None;
+        }
+        if !self.visited.insert(current.value()) {
+            return Some(Err(SdrError::Cycle(current)));
+        }
+
+        let result = match ipmi.send_recv(sdr::GetDeviceSdr::new(None, current)) {
+            Ok(response) => {
+                let received = response.record.header.id;
+                // FIRST (0) selects the first record regardless of its actual ID.
+                // All subsequent requests must return the requested record.
+                if received.is_last() || (!current.is_first() && received != current) {
+                    return Some(Err(SdrError::UnexpectedRecordId {
+                        requested: current,
+                        received,
+                    }));
+                }
+                if received != current && !self.visited.insert(received.value()) {
+                    return Some(Err(SdrError::Cycle(received)));
+                }
+                self.next_id = Some(response.next_entry);
+                Ok(response.record)
+            }
+            Err(error) => {
+                if let IpmiError::Command {
+                    error: (_, Some(next)),
+                    completion_code: None,
+                    ..
+                } = &error
+                {
+                    self.next_id = Some(*next);
+                }
+                Err(SdrError::Command {
+                    record_id: current,
+                    error,
+                })
+            }
+        };
+        Some(result)
+    }
+}
+
+pub struct SdrIter<'ipmi, CON> {
+    ipmi: &'ipmi mut Ipmi<CON>,
+    cursor: SdrCursor,
+}
+
+impl<CON: connection::IpmiConnection> Iterator for SdrIter<'_, CON> {
+    type Item = Result<SdrRecord, SdrError<CON::Error>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(current_id) = self.next_id.take() {
-            if current_id.is_last() {
-                return None;
-            }
+        self.cursor.next(self.ipmi)
+    }
+}
 
-            let next_record = self
-                .ipmi
-                .send_recv(sdr::GetDeviceSdr::new(None, current_id));
+#[cfg(test)]
+mod sdr_tests {
+    use super::*;
+    use crate::connection::{IpmiConnection, Message, NetFn, Response};
+    use std::collections::VecDeque;
 
-            match next_record {
-                Ok(record) => {
-                    let next_record_id = record.next_entry;
+    struct Mock {
+        replies: VecDeque<(u16, Result<Response, &'static str>)>,
+    }
 
-                    if next_record_id == current_id {
-                        log::error!("Got duplicate SDR record IDs! Stopping iteration.");
-                        return None;
-                    }
+    impl IpmiConnection for Mock {
+        type SendError = &'static str;
+        type RecvError = &'static str;
+        type Error = &'static str;
 
-                    self.next_id = Some(next_record_id);
-                    return Some(record.record);
-                }
-                Err(IpmiError::Command {
-                    error: (e, Some(next_record_id)),
-                    ..
-                }) => {
-                    log::warn!(
-                        "Recoverable error while parsing SDR record 0x{:04X}: {e:?}. Skipping to next.",
-                        current_id.value()
-                    );
-                    self.next_id = Some(next_record_id);
-                    continue; // skip the current one
-                }
-                Err(e) => {
-                    log::error!(
-                        "Unrecoverable error while parsing SDR record 0x{:04X}: {e:?}",
-                        current_id.value()
-                    );
-                    return None;
-                }
-            }
+        fn send(&mut self, _: &mut Request) -> Result<(), Self::SendError> {
+            Err("unexpected send")
         }
-        None
+
+        fn recv(&mut self) -> Result<Response, Self::RecvError> {
+            Err("unexpected recv")
+        }
+
+        fn send_recv(&mut self, request: &mut Request) -> Result<Response, Self::Error> {
+            let (id, reply) = self.replies.pop_front().expect("unexpected command");
+            assert_eq!(request.cmd(), 0x23);
+            assert_eq!(&request.data()[2..4], &id.to_le_bytes());
+            reply
+        }
+    }
+
+    fn reply(id: u16, next: u16, malformed: bool) -> Response {
+        let mut bytes = vec![0]; // successful completion code
+        bytes.extend(next.to_le_bytes());
+        bytes.extend(id.to_le_bytes());
+        // Unknown SDR record type: an empty payload is valid.
+        bytes.extend([0x51, 0xc0, u8::from(malformed)]);
+        Response::new(Message::new_response(NetFn::Storage, 0x23, bytes), 0).unwrap()
+    }
+
+    #[test]
+    fn first_alias_and_cycle_are_handled_without_repeat_io() {
+        let mut ipmi = Ipmi::new(Mock {
+            replies: VecDeque::from([(0, Ok(reply(5, 6, false))), (6, Ok(reply(6, 5, false)))]),
+        });
+        let mut records = ipmi.sdrs();
+        assert_eq!(records.next().unwrap().unwrap().header.id.value(), 5);
+        assert_eq!(records.next().unwrap().unwrap().header.id.value(), 6);
+        assert!(matches!(records.next(), Some(Err(SdrError::Cycle(id))) if id.value() == 5));
+        assert!(records.next().is_none());
+    }
+
+    #[test]
+    fn recoverable_parse_error_advances_and_transport_error_stops() {
+        let mut ipmi = Ipmi::new(Mock {
+            replies: VecDeque::from([
+                (0, Ok(reply(1, 2, true))),
+                (2, Ok(reply(2, 3, false))),
+                (3, Err("transport")),
+            ]),
+        });
+        let mut cursor = SdrCursor::new();
+        assert!(matches!(
+            cursor.next(&mut ipmi),
+            Some(Err(SdrError::Command { .. }))
+        ));
+        assert_eq!(
+            cursor.next(&mut ipmi).unwrap().unwrap().header.id.value(),
+            2
+        );
+        assert!(matches!(
+            cursor.next(&mut ipmi),
+            Some(Err(SdrError::Command {
+                error: IpmiError::Connection("transport"),
+                ..
+            }))
+        ));
+        assert!(cursor.next(&mut ipmi).is_none());
+    }
+
+    #[test]
+    fn mismatched_record_terminates_and_last_sentinel_is_not_requested() {
+        let mut ipmi = Ipmi::new(Mock {
+            replies: VecDeque::from([
+                (0, Ok(reply(1, 2, false))),
+                (2, Ok(reply(3, 0xffff, false))),
+            ]),
+        });
+        let mut records = ipmi.sdrs();
+        assert!(records.next().unwrap().is_ok());
+        assert!(matches!(
+            records.next(),
+            Some(Err(SdrError::UnexpectedRecordId { .. }))
+        ));
+        assert!(records.next().is_none());
+
+        let mut ipmi = Ipmi::new(Mock {
+            replies: VecDeque::from([(0, Ok(reply(1, 0xffff, false)))]),
+        });
+        assert_eq!(ipmi.sdrs().collect::<Result<Vec<_>, _>>().unwrap().len(), 1);
     }
 }

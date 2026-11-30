@@ -38,7 +38,7 @@ impl DirectionalSensor for CompactSensorRecord {
 
 impl CompactSensorRecord {
     pub fn parse(record_data: &[u8]) -> Result<Self, ParseError> {
-        if record_data.len() < 26 {
+        if record_data.len() < 27 {
             return Err(ParseError::NotEnoughData);
         }
 
@@ -47,12 +47,12 @@ impl CompactSensorRecord {
         let direction_sharing_1 = record_data[0];
         let direction_sharing_2 = record_data[1];
 
-        let direction = Direction::try_from((direction_sharing_1 & 0xC) >> 6)?;
+        let direction = Direction::try_from(direction_sharing_1 >> 6)?;
         let id_string_instance_modifier = match (direction_sharing_1 & 0x30) >> 4 {
-            0b00 => IdStringModifier::Numeric,
-            0b01 => IdStringModifier::Alpha,
-            _ => panic!("Invalid ID string modifier, no fallback available."),
-        };
+            0b00 => Ok(IdStringModifier::Numeric),
+            0b01 => Ok(IdStringModifier::Alpha),
+            value => Err(ParseError::InvalidIdStringModifier(value)),
+        }?;
 
         let share_count = direction_sharing_1 & 0xF;
         let entity_instance_increments = (direction_sharing_2 & 0x80) == 0x80;
@@ -86,5 +86,29 @@ impl CompactSensorRecord {
             negative_going_threshold_hysteresis_value,
             oem_data,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direction_and_invalid_sharing_use_the_wire_bits() {
+        let mut bytes = [0; 27];
+        bytes[7] = 1;
+        bytes[8] = 1;
+        bytes[18] = 0x80; // output, numeric modifier
+        bytes[26] = 0xc0;
+        let record = CompactSensorRecord::parse(&bytes).expect("fixture");
+        assert_eq!(record.direction, Direction::Output);
+        for len in 0..bytes.len() {
+            assert!(CompactSensorRecord::parse(&bytes[..len]).is_err());
+        }
+        bytes[18] = 0xa0; // reserved modifier
+        assert!(matches!(
+            CompactSensorRecord::parse(&bytes),
+            Err(ParseError::InvalidIdStringModifier(2))
+        ));
     }
 }
