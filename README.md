@@ -110,7 +110,10 @@ C `long` for sequence IDs, a full generic address buffer and bounded owned
 response slices. Its validation compares sizes, field offsets and ioctl
 opcodes with the native Linux headers and exercises real poll/error behavior
 without requiring a BMC. Remote RMCP and timestamp feature selection remains
-independent.
+independent. The same family validates fixed IPMI SDR linearization wire codes,
+signed 10-bit coefficients, analog reading formats, and truncated or malformed
+sensor records; fixed engineering values are exposed as f64, and dynamic/OEM
+conversions without reading-specific factors are rejected rather than fabricated.
 
 The `rtime-clock` family makes the clock-control backends optional through
 `clock-backends` (enabled by default). Consumers needing only `adjtime` and
