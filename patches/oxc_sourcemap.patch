@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index fdd89cf..9d83b8e 100644
+index a3f5301..6e7ed82 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -88,8 +88,8 @@ name = "serialize"
@@ -14,7 +14,7 @@ index fdd89cf..9d83b8e 100644
  [dependencies.json-escape-simd]
  version = "3"
 diff --git a/Cargo.toml.orig b/Cargo.toml.orig
-index 4738f3b..2f8bede 100644
+index f0c9d1d..ccff3b8 100644
 --- a/Cargo.toml.orig
 +++ b/Cargo.toml.orig
 @@ -76,7 +76,7 @@ harness = false
