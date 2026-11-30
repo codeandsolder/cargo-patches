@@ -11,6 +11,115 @@ index 1ebc14c..1db6dfa 100644
  
  [dependencies.log]
  version = "0.4.25"
+diff --git a/src/connection/mod.rs b/src/connection/mod.rs
+index 5c2fec0..ee406e4 100644
+--- a/src/connection/mod.rs
++++ b/src/connection/mod.rs
+@@ -266,8 +266,8 @@ pub trait IpmiCommand: Into<Message> {
+     /// provided `data`, assuming a successful completion code.
+     fn parse_success_response(data: &[u8]) -> Result<Self::Output, Self::Error>;
+ 
+-    /// Get the intended target [`Address`] and [`Channel`] for this command.
+-    fn target(&self) -> Option<(Address, Channel)> {
+-        None
++    /// Get the intended target, including the logical unit, for this command.
++    fn target(&self) -> RequestTargetAddress {
++        RequestTargetAddress::Bmc(LogicalUnit::Zero)
+     }
+ }
+diff --git a/src/sensor_event/sensor_reading/get.rs b/src/sensor_event/sensor_reading/get.rs
+index d640e90..351624f 100644
+--- a/src/sensor_event/sensor_reading/get.rs
++++ b/src/sensor_event/sensor_reading/get.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    connection::{Address, Channel, IpmiCommand, Message, NotEnoughData},
++    connection::{Address, IpmiCommand, Message, NotEnoughData, RequestTargetAddress},
+     storage::sdr::record::{SensorKey, SensorNumber},
+ };
+ 
+@@ -37,24 +37,25 @@ impl RawSensorReading {
+ 
+ pub struct GetSensorReading {
+     sensor_number: SensorNumber,
+-    address: Address,
+-    channel: Channel,
++    target: RequestTargetAddress,
+ }
+ 
+ impl GetSensorReading {
+-    pub fn new(sensor_number: SensorNumber, address: Address, channel: Channel) -> Self {
++    pub fn new(sensor_number: SensorNumber, target: RequestTargetAddress) -> Self {
+         Self {
+             sensor_number,
+-            address,
+-            channel,
++            target,
+         }
+     }
+ 
+     pub fn for_sensor_key(value: &SensorKey) -> Self {
+         Self {
+             sensor_number: value.sensor_number,
+-            address: Address(value.owner_id.into()),
+-            channel: value.owner_channel,
++            target: RequestTargetAddress::BmcOrIpmb(
++                Address(value.owner_id.into()),
++                value.owner_channel,
++                value.owner_lun,
++            ),
+         }
+     }
+ }
+@@ -78,7 +79,23 @@ impl IpmiCommand for GetSensorReading {
+         RawSensorReading::parse(data).ok_or(NotEnoughData)
+     }
+ 
+-    fn target(&self) -> Option<(Address, Channel)> {
+-        Some((self.address, self.channel))
++    fn target(&self) -> RequestTargetAddress {
++        self.target
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::connection::{Channel, LogicalUnit};
++
++    #[test]
++    fn sensor_owner_logical_unit_is_preserved_in_command_target() {
++        let key = SensorKey::parse(&[0x20, 0x02, 0x04]).expect("sensor key");
++        let command = GetSensorReading::for_sensor_key(&key);
++        assert_eq!(
++            command.target(),
++            RequestTargetAddress::BmcOrIpmb(Address(0x20), Channel::Primary, LogicalUnit::Two),
++        );
+     }
+ }
+diff --git a/src/storage/sdr/get_sdr.rs b/src/storage/sdr/get_sdr.rs
+index f2897ef..4a1011b 100644
+--- a/src/storage/sdr/get_sdr.rs
++++ b/src/storage/sdr/get_sdr.rs
+@@ -57,7 +57,7 @@ impl IpmiCommand for GetDeviceSdr {
+     type Error = (RecordParseError, Option<RecordId>);
+ 
+     fn parse_success_response(data: &[u8]) -> Result<Self::Output, Self::Error> {
+-        if data.len() < 9 {
++        if data.len() < 2 {
+             return Err((RecordParseError::NotEnoughData, None));
+         }
+ 
+@@ -77,7 +77,8 @@ pub struct RecordInfo {
+ 
+ impl RecordInfo {
+     pub fn parse(data: &[u8]) -> Result<Self, RecordParseError> {
+-        let next_entry = RecordId::new_raw(u16::from_le_bytes([data[0], data[1]]));
++        let next = data.get(..2).ok_or(RecordParseError::NotEnoughData)?;
++        let next_entry = RecordId::new_raw(u16::from_le_bytes([next[0], next[1]]));
+         let data = &data[2..];
+         Record::parse(data).map(|record| Self { next_entry, record })
+     }
 diff --git a/src/storage/sdr/record/compact_sensor_record.rs b/src/storage/sdr/record/compact_sensor_record.rs
 index 406fe52..e09b608 100644
 --- a/src/storage/sdr/record/compact_sensor_record.rs
