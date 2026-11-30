@@ -65,8 +65,8 @@
   "js-redox-deps": [
     {
       "name": "oxc_sourcemap",
-      "version": "10.0.0",
-      "checksum": "1ca9998ccb8eabb05099c5827ce983cca9f5dfc008c6c47d7dcc034cee301e91",
+      "version": "10.0.1",
+      "checksum": "3d35ba24711b3dbf3d1e0f41c59244e35be418042088ffee2f632c92b47820e4",
       "patch": "patches/oxc_sourcemap.patch"
     },
     {
