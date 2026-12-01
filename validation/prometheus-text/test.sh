@@ -7,3 +7,7 @@ if printf '%s\n' "$tree" | rg '^protobuf(-support)? v'; then
 fi
 cargo test --locked -p prometheus --lib --no-default-features encoder::text::tests
 cargo test --locked -p prometheus --lib encoder::text::tests
+cargo test --locked -p prometheus --lib --no-default-features counter::tests::test_counter_absolute_observations
+cargo test --locked -p prometheus --lib --no-default-features counter::tests::test_int_counter_absolute_observations
+cargo test --locked -p prometheus --lib counter::tests::test_counter_absolute_observations
+cargo test --locked -p prometheus --lib counter::tests::test_int_counter_absolute_observations
