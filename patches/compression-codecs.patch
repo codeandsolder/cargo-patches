@@ -7,7 +7,7 @@ index 4ef6497..541203a 100644
  version = "1.1.4"
  optional = true
 +default-features = false
-+features = ["zlib-rs"]
++features = ["zlib-rs", "runtime_detection"]
  
  [dependencies.liblzma]
  version = "0.4.5"
@@ -20,7 +20,7 @@ index 57ca026..1ce5e3d 100644
  bzip2 = { version = "0.6.1", optional = true }
  deflate64 = { version = "0.1.10", optional = true }
 -flate2 = { version = "1.1.4", optional = true }
-+flate2 = { version = "1.1.4", optional = true, default-features = false, features = ["zlib-rs"] }
++flate2 = { version = "1.1.4", optional = true, default-features = false, features = ["zlib-rs", "runtime_detection"] }
  libzstd = { package = "zstd", version = "0.14.0", optional = true, default-features = false }
  lz4 = { version = "1.28.1", optional = true }
  liblzma = { version = "0.4.5", optional = true }
