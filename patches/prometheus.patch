@@ -163,3 +163,75 @@ index 1db10a6..14d9740 100644
      pub fn get_untyped(&self) -> &Untyped {
          &self.untyped
      }
+diff --git a/src/counter.rs b/src/counter.rs
+index e0e67be..6f86d71 100644
+--- a/src/counter.rs
++++ b/src/counter.rs
+@@ -69,6 +69,27 @@ impl<P: Atomic> GenericCounter<P> {
+         self.v.inc();
+     }
+ 
++    /// Atomically replace the counter with an absolute observation from an
++    /// external source, such as a kernel or hardware counter.
++    ///
++    /// The caller must supply the cumulative value for the same source epoch;
++    /// a decrease represents a source reset or wrap, not an ordinary decrement.
++    /// This differs from [Self::inc_by], which records a new local increment.
++    /// Do not mix absolute observations with local increments or local flushes.
++    ///
++    /// Returns an error for negative or non-finite observations without
++    /// changing the previous value.
++    #[inline]
++    pub fn set_absolute(&self, value: P::T) -> Result<()> {
++        if value < P::T::from_i64(0) || !value.into_f64().is_finite() {
++            return Err(crate::Error::Msg(
++                "absolute counter observation must be finite and nonnegative".to_owned(),
++            ));
++        }
++        self.v.set(value);
++        Ok(())
++    }
++
+     /// Return the counter value.
+     #[inline]
+     pub fn get(&self) -> P::T {
+@@ -353,6 +374,39 @@ mod tests {
+         assert_eq!(counter.get() as u64, 0);
+     }
+ 
++    #[test]
++    fn test_counter_absolute_observations() {
++        let registry = crate::Registry::new();
++        let vector =
++            CounterVec::new(Opts::new("source_total", "External source"), &["id"]).unwrap();
++        registry.register(Box::new(vector.clone())).unwrap();
++        let counter = vector.with_label_values(&["a"]);
++        counter.set_absolute(42.5).unwrap();
++        counter.set_absolute(43.0).unwrap();
++        counter.set_absolute(43.0).unwrap();
++        assert_eq!(counter.get(), 43.0);
++        // An external reset replaces the old epoch rather than adding to it.
++        counter.set_absolute(2.0).unwrap();
++        for invalid in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
++            assert!(counter.set_absolute(invalid).is_err());
++            assert_eq!(counter.get(), 2.0);
++        }
++        let families = registry.gather();
++        assert_eq!(families[0].get_field_type(), proto::MetricType::COUNTER);
++        assert_eq!(families[0].get_metric()[0].get_counter().get_value(), 2.0);
++        vector.reset();
++        assert!(registry.gather().is_empty());
++    }
++
++    #[test]
++    fn test_int_counter_absolute_observations() {
++        let counter = IntCounter::new("source_total", "External source").unwrap();
++        counter.set_absolute(u64::MAX).unwrap();
++        assert_eq!(counter.get(), u64::MAX);
++        counter.set_absolute(0).unwrap();
++        assert_eq!(counter.get(), 0);
++    }
++
+     #[test]
+     fn test_int_counter() {
+         let counter = IntCounter::new("foo", "bar").unwrap();

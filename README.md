@@ -102,6 +102,17 @@ resolves uncached CPU pixmaps into scene-owned GPU textures before rendering.
 The regression fixtures cover PNG, COLR, raw BGRA and embedded coverage masks
 with both cached and retained rendering.
 
+## Prometheus absolute counter observations
+
+The prometheus-text family exposes GenericCounter::set_absolute for cumulative
+kernel, hardware and other externally owned counters. It atomically replaces
+the source observation without changing the Prometheus counter type or
+introducing an exporter-owned accumulation epoch. Source resets remain visible;
+negative and non-finite observations are rejected without modifying the
+previous value. Do not mix absolute observations with local increments or
+local counter flushes. Both floating-point and integer counters are covered
+by the family validation, with and without protobuf.
+
 ## Linux IPMI and clock dependency ownership
 
 The `ipmi-transports` family implements its local Linux file transport using
