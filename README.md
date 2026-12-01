@@ -136,6 +136,17 @@ FFI without pulling in the Nix-based clock and PTP backends or rtime-core.
 Both minimal and full feature configurations exercise read-only clock access
 and the minimal configuration is checked for its exact dependency boundary.
 
+
+## Shared zlib backend ownership
+
+The compression-backend family tracks compression-codecs 0.4.49 and
+selects flate2's zlib-rs backend explicitly, without the default
+miniz_oxide implementation. Runtime CPU detection remains enabled.
+The Wreq utility's TLS certificate compressor selects the same backend;
+its Wreq/provider pin and browser profiles are unchanged. Consumer
+workspaces must also override compression-codecs and select their
+coordinated zlib-rs source so neither dependency re-enables miniz_oxide.
+
 ## Tracing attribute macro Syn 3 migration
 
 The tracing-attributes family imports the exact 0.1.31 registry archive and

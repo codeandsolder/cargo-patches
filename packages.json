@@ -91,8 +91,8 @@
   "compression-backend": [
     {
       "name": "compression-codecs",
-      "version": "0.4.47",
-      "checksum": "84f840cff84d10085260e460023934d0af699e71212b09b2a41452e8bd9cda43",
+      "version": "0.4.49",
+      "checksum": "f938fc0d88fbe2c8d6f0e1ba96ba1165d89ff698e98468cd019d92cff2ecd367",
       "patch": "patches/compression-codecs.patch"
     },
     {
