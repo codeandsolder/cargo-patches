@@ -4,6 +4,7 @@
     {
       "name": "imaging",
       "url": "https://github.com/forest-rs/imaging.git",
+      "branch": "main",
       "rev": "e9123c47b719f392a4803b1587a865fca3660be6",
       "patch": "patches/imaging.patch",
       "workspace_packages": [
