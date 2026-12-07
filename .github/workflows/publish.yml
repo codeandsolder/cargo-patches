@@ -19,12 +19,12 @@ jobs:
           toolchain: nightly-2026-12-06
       - name: Install native validation tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils ripgrep jq clang cmake mesa-vulkan-drivers libvulkan1
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@1c67792e41636cd6021e2c44f5e03713a382c5b7 # main
         with:
           rust-toolchain: nightly-2026-11-26
       - run: node scripts/publish.mjs --check
       - if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@1c67792e41636cd6021e2c44f5e03713a382c5b7 # main
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: check
