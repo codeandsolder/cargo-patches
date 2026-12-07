@@ -1,0 +1,11 @@
+{
+  "family": "otlp-wire",
+  "packages": [
+    {
+      "name": "opentelemetry-proto",
+      "version": "0.33.1",
+      "checksum": "d576f5dddc3299341bcd85a04be17b2564844c0c9563214f02d85f2524d1afae",
+      "patch": "patches/opentelemetry-proto.patch"
+    }
+  ]
+}
