@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: codeandsolder/ci-workflows
-          ref: 8de5c29b43d0dca1c58ee0753911a234bf6717ca # main
+          ref: 834c39cd94d72e12dacb921382a7562a9d91a78e # ci-release
           path: .ci-workflows-quarantine
           persist-credentials: false
           sparse-checkout: policy-wasm
@@ -33,17 +33,20 @@ jobs:
           node --test scripts/registry-source.test.mjs
           base="${PR_BASE:-${BEFORE:-$(git rev-parse HEAD^1)}}"
           node scripts/quarantine-sources.mjs .ci-workflows-quarantine "$base"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@834c39cd94d72e12dacb921382a7562a9d91a78e # ci-release
+        id: compiler
+      - uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@834c39cd94d72e12dacb921382a7562a9d91a78e # ci-release
         with:
-          toolchain: nightly-2026-12-06
+          toolchain: ${{ steps.compiler.outputs.channel }}
+          select: "true"
       - name: Install native validation tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils ripgrep jq clang cmake mesa-vulkan-drivers libvulkan1
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@1c67792e41636cd6021e2c44f5e03713a382c5b7 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@834c39cd94d72e12dacb921382a7562a9d91a78e # ci-release
         with:
-          rust-toolchain: nightly-2026-11-26
+          rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - run: node scripts/publish.mjs --check
       - if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@1c67792e41636cd6021e2c44f5e03713a382c5b7 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@834c39cd94d72e12dacb921382a7562a9d91a78e # ci-release
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: check
