@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: codeandsolder/ci-workflows
-          ref: ee40434c95805dc9e851c574a8606da03cfec4f3 # ci-release
+          ref: 807811ba61e8f35d1368e16b0f0ee8dc11a1c0a9 # ci-release
           path: .ci-workflows-quarantine
           persist-credentials: false
           sparse-checkout: policy-wasm
@@ -33,20 +33,20 @@ jobs:
           node --test scripts/registry-source.test.mjs
           base="${PR_BASE:-${BEFORE:-$(git rev-parse HEAD^1)}}"
           node scripts/quarantine-sources.mjs .ci-workflows-quarantine "$base"
-      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@ee40434c95805dc9e851c574a8606da03cfec4f3 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@807811ba61e8f35d1368e16b0f0ee8dc11a1c0a9 # ci-release
         id: compiler
-      - uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@ee40434c95805dc9e851c574a8606da03cfec4f3 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@807811ba61e8f35d1368e16b0f0ee8dc11a1c0a9 # ci-release
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
           select: "true"
       - name: Install native validation tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils ripgrep jq clang cmake mesa-vulkan-drivers libvulkan1
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@ee40434c95805dc9e851c574a8606da03cfec4f3 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@807811ba61e8f35d1368e16b0f0ee8dc11a1c0a9 # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - run: node scripts/publish.mjs --check
       - if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@ee40434c95805dc9e851c574a8606da03cfec4f3 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@807811ba61e8f35d1368e16b0f0ee8dc11a1c0a9 # ci-release
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: check
