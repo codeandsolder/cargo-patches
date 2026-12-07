@@ -33,36 +33,6 @@
       ]
     }
   ],
-  "surrealdb-diskann": [
-    {
-      "name": "surrealdb-diskann",
-      "version": "0.61.0",
-      "patch": "patches/surrealdb-diskann.patch"
-    }
-  ],
-  "reqsign-crypto": [
-    {
-      "name": "reqsign-core",
-      "version": "3.3.3",
-      "patch": "patches/reqsign-core.patch"
-    },
-    {
-      "name": "reqsign-azure-storage",
-      "version": "3.3.1",
-      "patch": "patches/reqsign-azure-storage.patch"
-    },
-    {
-      "name": "reqsign-google",
-      "version": "3.3.0",
-      "patch": "patches/reqsign-google.patch",
-      "exclude_files": [
-        {
-          "path": "testdata/testbucket_credential.json",
-          "checksum": "9ab5b0019b0eee58c04ddc4bd9ea18486b2cc1df0d291ab1ef9eb9b1068e5ac7"
-        }
-      ]
-    }
-  ],
   "js-redox-deps": [
     {
       "name": "oxc_sourcemap",
@@ -264,13 +234,6 @@
       "name": "ipmi-rs",
       "version": "0.6.0",
       "patch": "patches/ipmi-rs.patch"
-    }
-  ],
-  "rtime-clock": [
-    {
-      "name": "rtime-clock",
-      "version": "0.16.0",
-      "patch": "patches/rtime-clock.patch"
     }
   ],
   "oar-image-features": [

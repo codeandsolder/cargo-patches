@@ -16,32 +16,10 @@ Example:
 
 ```toml
 [patch.crates-io]
-surrealdb-diskann = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/surrealdb-diskann" }
+compression-codecs = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/compression-backend" }
 ```
 
-## Reqsign native signing family
-
-The `reqsign-crypto` queue contains the exact registry versions of Reqsign core,
-Azure Storage and Google used by sccache. It replaces their RustCrypto RSA
-signing with btls-fast while preserving RS256, JWT header/claim shapes and
-Google's uppercase hexadecimal signed-URL signatures. It shares the native
-RSA key loader and signing primitive; the full native family must be patched
-together because the core signer now accepts a btls key. This queue targets
-native consumers; it is not a WASM replacement. The explicit btls revision must
-match the consumer's Wreq and other btls dependencies. Update the family pin and
-consumer together when changing btls. Do not manually edit the generated branch.
-
-The pure Rust SHA/HMAC helpers are retained; they are also used for non-RSA
-request signing and the consumer still needs hashing for other operations.
-
-Explicit `exclude_files` entries omit identified upstream files that are not
-required for the published package. Each entry specifies a package-relative
-path and SHA-256 of the exact upstream file. Import and publication both verify
-the file before removing it, so an upstream change requires review. Reqsign
-Google's unused testbucket credential fixture is omitted; no push-protection
-exception is needed.
-
-The Reqsign validation workspace pins the original test-helper dependency versions to retain one patched core identity. It links all three provider library test binaries with the static BTLS runtime, inspects native dependencies, and runs JWT/signing regressions before publication. Update its lock alongside any family dependency pin change.
+Retired families are removed from the source recipes and no longer published or maintained. Existing immutable publication tags and their generated snapshots remain intact.
 
 ## OAR OCR feature ownership
 
@@ -113,7 +91,7 @@ previous value. Do not mix absolute observations with local increments or
 local counter flushes. Both floating-point and integer counters are covered
 by the family validation, with and without protobuf.
 
-## Linux IPMI and clock dependency ownership
+## Linux IPMI transport ownership
 
 The `ipmi-transports` family implements its local Linux file transport using
 Rustix poll and typed ioctls instead of Nix. The raw UAPI message layouts use
@@ -128,14 +106,6 @@ conversions without reading-specific factors are rejected rather than fabricated
 fallible and cycle-safe; the independent cursor permits interleaved sensor
 reads and per-command deadlines. Sensor commands retain the owner logical
 unit rather than always selecting LUN zero.
-
-The `rtime-clock` family makes the clock-control backends optional through
-`clock-backends` (enabled by default). Consumers needing only `adjtime` and
-`adjtimex` can disable default features, retaining the upstream audited libc
-FFI without pulling in the Nix-based clock and PTP backends or rtime-core.
-Both minimal and full feature configurations exercise read-only clock access
-and the minimal configuration is checked for its exact dependency boundary.
-
 
 ## Shared zlib backend ownership
 
