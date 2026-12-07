@@ -1064,6 +1064,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "tokio-util",
+ "tower-service",
  "want",
 ]
 
@@ -2040,7 +2041,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=041b02ba8134c4ef0d9b453e880025374703e465#041b02ba8134c4ef0d9b453e880025374703e465"
+source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=97322d368c8e33c2ea1afbcce557a154e15ce62c#97322d368c8e33c2ea1afbcce557a154e15ce62c"
 dependencies = [
  "base64",
  "btls",
@@ -2053,7 +2054,6 @@ dependencies = [
  "http-body",
  "http-body-util",
  "http2",
- "httparse",
  "ipnet",
  "libc",
  "lru",
