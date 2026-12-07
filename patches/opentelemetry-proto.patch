@@ -1,0 +1,163 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index f93fa3d..dec9582 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -56,19 +56,26 @@ gen-tonic = [
+     "tonic-prost",
+     "tonic/channel",
+ ]
+-gen-tonic-messages = ["prost"]
++gen-tonic-messages = ["wire-messages", "sdk-transform"]
++wire-messages = ["dep:prost"]
++trace-messages = ["wire-messages"]
++sdk-transform = ["dep:opentelemetry", "dep:opentelemetry_sdk"]
+ internal-logs = ["opentelemetry/internal-logs"]
+ logs = [
++    "sdk-transform",
+     "opentelemetry/logs",
+     "opentelemetry_sdk/logs",
+ ]
+ metrics = [
++    "sdk-transform",
+     "opentelemetry/metrics",
+     "opentelemetry_sdk/metrics",
+ ]
+-profiles = []
++profiles = ["sdk-transform"]
+ testing = ["opentelemetry/testing"]
+ trace = [
++    "trace-messages",
++    "sdk-transform",
+     "opentelemetry/trace",
+     "opentelemetry_sdk/trace",
+ ]
+@@ -104,10 +111,12 @@ optional = true
+ 
+ [dependencies.opentelemetry]
+ version = "0.33.1"
++optional = true
+ default-features = false
+ 
+ [dependencies.opentelemetry_sdk]
+ version = "0.33.1"
++optional = true
+ default-features = false
+ 
+ [dependencies.prost]
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+index 52c1390..fbb7faf 100644
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -44,21 +44,24 @@ full = [
+ 
+ # crates used to generate rs files
+ gen-tonic = ["gen-tonic-messages", "tonic", "tonic-prost", "tonic/channel"]
+-gen-tonic-messages = ["prost"]
++gen-tonic-messages = ["wire-messages", "sdk-transform"]
++wire-messages = ["dep:prost"]
++trace-messages = ["wire-messages"]
++sdk-transform = ["dep:opentelemetry", "dep:opentelemetry_sdk"]
+ 
+ # generate and export proto file descriptors
+ file-descriptors = []
+ 
+ # telemetry pillars and functions
+-trace = ["opentelemetry/trace", "opentelemetry_sdk/trace"]
+-metrics = ["opentelemetry/metrics", "opentelemetry_sdk/metrics"]
+-logs = ["opentelemetry/logs", "opentelemetry_sdk/logs"]
++trace = ["trace-messages", "sdk-transform", "opentelemetry/trace", "opentelemetry_sdk/trace"]
++metrics = ["sdk-transform", "opentelemetry/metrics", "opentelemetry_sdk/metrics"]
++logs = ["sdk-transform", "opentelemetry/logs", "opentelemetry_sdk/logs"]
+ zpages = ["trace"]
+-profiles = []
++profiles = ["sdk-transform"]
+ testing = ["opentelemetry/testing"]
+ 
+ # add ons
+-internal-logs = ["opentelemetry/internal-logs"]
++internal-logs = ["sdk-transform", "opentelemetry/internal-logs"]
+ with-schemars = ["schemars"]
+ with-serde = ["serde", "const-hex", "base64"]
+ 
+@@ -66,8 +69,8 @@ with-serde = ["serde", "const-hex", "base64"]
+ tonic = { workspace = true, optional = true, features = ["codegen"] }
+ tonic-prost = { workspace = true, optional = true }
+ prost = { workspace = true, optional = true }
+-opentelemetry = { workspace = true, default-features = false }
+-opentelemetry_sdk = { workspace = true, default-features = false }
++opentelemetry = { workspace = true, default-features = false, optional = true }
++opentelemetry_sdk = { workspace = true, default-features = false, optional = true }
+ schemars = { workspace = true, optional = true }
+ serde = { workspace = true, optional = true, features = [
+     "serde_derive",
+diff --git a/src/lib.rs b/src/lib.rs
+index b2cfdb2..d1421e5 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,6 +11,7 @@
+ //! The following is the full list of currently supported features:
+ //!
+ //! ## Signals
++//! - `trace-messages`: generated trace wire types, without the OpenTelemetry SDK.
+ //! - `trace`: generate types that used in traces. Currently supports `gen-tonic`.
+ //! - `metrics`: generate types that used in metrics. Currently supports `gen-tonic`.
+ //! - `logs`: generate types that used in logs. Currently supports `gen-tonic`.
+@@ -32,9 +33,10 @@
+ #[doc(hidden)]
+ mod proto;
+ 
+-#[cfg(feature = "gen-tonic-messages")]
++#[cfg(feature = "wire-messages")]
+ pub use proto::tonic;
+ 
++#[cfg(feature = "sdk-transform")]
+ pub mod transform;
+ 
+ /// Contains the bytes of the file descriptors generated for the proto files.
+diff --git a/src/proto.rs b/src/proto.rs
+index f3980ed..29239a5 100644
+--- a/src/proto.rs
++++ b/src/proto.rs
+@@ -1,7 +1,7 @@
+ /// provide serde support for proto traceIds and spanIds.
+ /// Those are hex encoded strings in the jsons but they are byte arrays in the proto.
+ /// See https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding for more details
+-#[cfg(all(feature = "with-serde", feature = "gen-tonic-messages"))]
++#[cfg(all(feature = "with-serde", feature = "wire-messages"))]
+ pub(crate) mod serializers {
+     use crate::tonic::common::v1::any_value::{self, Value};
+     use crate::tonic::common::v1::{AnyValue, ArrayValue, KeyValueList};
+@@ -422,7 +422,7 @@ pub(crate) mod serializers {
+     }
+ }
+ 
+-#[cfg(feature = "gen-tonic-messages")]
++#[cfg(feature = "wire-messages")]
+ #[path = "proto/tonic"]
+ /// Generated files using [`tonic`](https://docs.rs/crate/tonic) and [`prost`](https://docs.rs/crate/prost)
+ pub mod tonic {
+@@ -443,7 +443,7 @@ pub mod tonic {
+             pub mod v1;
+         }
+ 
+-        #[cfg(feature = "trace")]
++        #[cfg(feature = "trace-messages")]
+         #[path = ""]
+         pub mod trace {
+             #[path = "opentelemetry.proto.collector.trace.v1.rs"]
+@@ -489,7 +489,7 @@ pub mod tonic {
+     }
+ 
+     /// Generated types used in traces.
+-    #[cfg(feature = "trace")]
++    #[cfg(feature = "trace-messages")]
+     #[path = ""]
+     pub mod trace {
+         #[path = "opentelemetry.proto.trace.v1.rs"]
+@@ -512,5 +512,6 @@ pub mod tonic {
+         pub mod v1development;
+     }
+ 
++    #[cfg(feature = "gen-tonic-messages")]
+     pub use crate::transform::common::tonic::Attributes;
+ }
