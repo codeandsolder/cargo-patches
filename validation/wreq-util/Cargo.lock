@@ -2040,7 +2040,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=3f9f4c249bd40431edaa76cd204944f55980f324#3f9f4c249bd40431edaa76cd204944f55980f324"
+source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=041b02ba8134c4ef0d9b453e880025374703e465#041b02ba8134c4ef0d9b453e880025374703e465"
 dependencies = [
  "base64",
  "btls",
