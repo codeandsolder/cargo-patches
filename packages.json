@@ -20,7 +20,7 @@
       "name": "wreq-util",
       "url": "https://github.com/0x676e67/wreq-util.git",
       "branch": "main",
-      "rev": "917d2581d6761a94db66466caa6c2eb4d4cdbd43",
+      "rev": "5bfc992988d90b4bb6299d15aa656be50e1f512a",
       "patch": "patches/wreq-util.patch",
       "replacements": [
         {
