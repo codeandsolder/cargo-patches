@@ -4,12 +4,15 @@
     {
       "name": "wreq-util",
       "url": "https://github.com/0x676e67/wreq-util.git",
+      "branch": "main",
       "rev": "917d2581d6761a94db66466caa6c2eb4d4cdbd43",
       "patch": "patches/wreq-util.patch",
       "replacements": [
         {
           "from": "path = \"../..\"",
-          "to": "git = \"https://github.com/codeandsolder/wreq-exp.git\", rev = \"041b02ba8134c4ef0d9b453e880025374703e465\"",
+          "url": "https://github.com/codeandsolder/wreq-exp.git",
+          "branch": "main",
+          "rev": "041b02ba8134c4ef0d9b453e880025374703e465",
           "count": 2
         }
       ]
