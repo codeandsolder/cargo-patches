@@ -146,3 +146,15 @@ The Wreq utility's TLS certificate compressor selects the same backend;
 its Wreq/provider pin and browser profiles are unchanged. Consumer
 workspaces must also override compression-codecs and select their
 coordinated zlib-rs source so neither dependency re-enables miniz_oxide.
+
+## OTLP wire-only messages and FUSE syscall ownership
+
+The `otlp-wire` family exposes `trace-messages` for consumers that serialize
+and decode OTLP traces without creating an OpenTelemetry SDK pipeline. It
+retains the upstream generated protobuf structures and preserves the SDK
+transform features for SDK consumers. A wire round-trip and dependency-tree
+check cover the narrow feature boundary.
+
+The `fuser-nix` family upgrades Fuser's Nix dependency to 0.32 so consumers
+can share the same syscall wrapper generation. Its consumer validation checks
+the updated API and the absence of the old Nix generation.

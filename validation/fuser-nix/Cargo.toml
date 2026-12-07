@@ -1,0 +1,11 @@
+[package]
+name = "validate-fuser-nix"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "validate.rs"
+
+[dependencies]
+fuser = { path = "fuser", default-features = false }
