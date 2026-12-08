@@ -5,7 +5,7 @@ CI checks every queue on pull requests, then imports and publishes changed famil
 Generated branches are machine-owned, fast-forward only, and each changed snapshot receives a new immutable family tag. Never edit generated branches or move tags.
 
 Packages requiring the same Cargo type identity belong in one family snapshot. Netty's sibling HTTP/2 path dependency therefore resolves to the same Git source as Wreq's direct HTTP/2 dependency.
-Library dependencies that require coordinated package identities use explicit family tags, not main, and group all references to the same family in one Renovate PR. Renovate's default Git SHA tracking targets the default branch and is unsuitable here; use native Cargo tag updates with a family-specific versionCompatibility filter (preserves the full tag). Use the shared preset `github>codeandsolder/cargo-patches:renovate-consumer`. Utility tags are intentionally not updated independently, because the utility pins Wreq and must share its native TLS provider. Consumer CI must validate builds and tests before adopting a tag. CI validates source import, exact patch application and Cargo manifest discovery; families with a checked workspace in `validation/<family>` also run their native or semantic regression gate against the actual staged sources. Validation workspaces never enter the generated branch; the consumer integration gate remains mandatory.
+Library dependencies that require coordinated package identities use explicit family tags, not main, and group all references to the same family in one Renovate PR. Renovate's default Git SHA tracking targets the default branch and is unsuitable here; use native Cargo tag updates with a family-specific versionCompatibility filter (preserves the full tag). Use the shared preset `github>codeandsolder/cargo-patches:renovate-consumer`. Historical utility tags are intentionally not updated independently; active utility development belongs in codeandsolder/wreq-util-exp. Consumer CI must validate builds and tests before adopting a tag. CI validates source import, exact patch application and Cargo manifest discovery; families with a checked workspace in `validation/<family>` also run their native or semantic regression gate against the actual staged sources. Validation workspaces never enter the generated branch; the consumer integration gate remains mandatory.
 Renovate tracks exact registry versions and Git branch/revision pairs in the source recipes. The import obtains the SHA-256 from the authoritative Cargo sparse index and checks the archive against it; the resolved checksum is recorded in publication provenance. The shared release-age gate checks new registry source versions against the baseline inventory, including OSV exceptions. Patch application and family tests must pass before any automated update can merge.
 
 ## Workspace-root patch overrides
@@ -112,7 +112,7 @@ unit rather than always selecting LUN zero.
 The compression-backend family tracks compression-codecs 0.4.49 and
 selects flate2's zlib-rs backend explicitly, without the default
 miniz_oxide implementation. Runtime CPU detection remains enabled.
-The Wreq utility's TLS certificate compressor selects the same backend;
+The Wreq utility fork (codeandsolder/wreq-util-exp) selects the same backend;
 its Wreq/provider pin and browser profiles are unchanged. Consumer
 workspaces must also override compression-codecs and select their
 coordinated zlib-rs source so neither dependency re-enables miniz_oxide.

@@ -15,24 +15,6 @@
       "patch": "patches/netty.patch"
     }
   ],
-  "wreq-util": [
-    {
-      "name": "wreq-util",
-      "url": "https://github.com/0x676e67/wreq-util.git",
-      "branch": "main",
-      "rev": "917d2581d6761a94db66466caa6c2eb4d4cdbd43",
-      "patch": "patches/wreq-util.patch",
-      "replacements": [
-        {
-          "from": "path = \"../..\"",
-          "url": "https://github.com/codeandsolder/wreq-exp.git",
-          "branch": "main",
-          "rev": "97322d368c8e33c2ea1afbcce557a154e15ce62c",
-          "count": 2
-        }
-      ]
-    }
-  ],
   "js-redox-deps": [
     {
       "name": "oxc_sourcemap",
