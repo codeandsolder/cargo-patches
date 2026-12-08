@@ -168,13 +168,6 @@
       "patch": "patches/vtkio.patch"
     }
   ],
-  "cgmath-soundness": [
-    {
-      "name": "cgmath",
-      "version": "0.18.0",
-      "patch": "patches/cgmath.patch"
-    }
-  ],
   "brush-parser": [
     {
       "name": "brush-parser",
