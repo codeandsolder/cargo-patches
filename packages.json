@@ -75,13 +75,6 @@
       "patch": "patches/plotters.patch"
     }
   ],
-  "ksp-physics": [
-    {
-      "name": "parry3d-f64",
-      "version": "0.31.1",
-      "patch": "patches/parry3d-f64.patch"
-    }
-  ],
   "ksp-image-codecs": [
     {
       "name": "png",
@@ -99,13 +92,6 @@
       "patch": "patches/skia-bindings.patch"
     }
   ],
-  "host-gpu-renderer": [
-    {
-      "name": "vello",
-      "version": "0.11.0",
-      "patch": "patches/vello.patch"
-    }
-  ],
   "ksp-math": [
     {
       "name": "glamx",
@@ -116,13 +102,6 @@
       "name": "nalgebra",
       "version": "0.35.0",
       "patch": "patches/nalgebra.patch"
-    }
-  ],
-  "base64": [
-    {
-      "name": "base64",
-      "version": "0.23.1",
-      "patch": "patches/base64.patch"
     }
   ],
   "hashbrown-017": [
@@ -307,18 +286,6 @@
       "name": "vello_cpu",
       "version": "0.4.0",
       "patch": "patches/vello_cpu.patch"
-    }
-  ],
-  "cadmpeg-compression": [
-    {
-      "name": "cadmpeg-core",
-      "version": "0.6.12",
-      "patch": "patches/cadmpeg-core.patch"
-    },
-    {
-      "name": "cadmpeg-container",
-      "version": "0.6.12",
-      "patch": "patches/cadmpeg-container.patch"
     }
   ],
   "axum-websocket": [
