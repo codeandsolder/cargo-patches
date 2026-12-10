@@ -1,5 +1,144 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c483ebe..663f554 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -50,7 +50,7 @@ pollster = "1.0.3"
+ usvg = { default-features = false, features = ["fontdb", "svgz", "text"], version = "0.51.0" }
+ vello_common = { default-features = false, version = "0.5.0" }
+ vello_gpu = { default-features = false, version = "0.5.0" }
+-wgpu = { default-features = false, version = "30.0.2" }
++wgpu = { default-features = false, version = "31.0.1" }
+ 
+ [workspace.lints]
+ # LINEBENDER LINT SET - Cargo.toml - v7
+diff --git a/imaging/src/render.rs b/imaging/src/render.rs
+index e99fc06..a92e20e 100644
+--- a/imaging/src/render.rs
++++ b/imaging/src/render.rs
+@@ -302,6 +302,14 @@ impl ImageBufferFormat {
+     }
+ }
+ 
++/// Backend error object. Browser GPU errors can hold thread-local JavaScript values.
++#[cfg(target_arch = "wasm32")]
++pub type BackendError = dyn core::error::Error + 'static;
++
++/// Backend error object. Native backends can transfer errors between threads.
++#[cfg(not(target_arch = "wasm32"))]
++pub type BackendError = dyn core::error::Error + Send + Sync + 'static;
++
+ /// Shared image-rendering error type for image renderers.
+ #[derive(Debug)]
+ #[non_exhaustive]
+@@ -315,14 +323,14 @@ pub enum ImageRendererError {
+     /// GPU readback failure.
+     Readback(GpuReadbackError),
+     /// Backend-specific rendering error.
+-    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
++    Backend(Box<BackendError>),
+ }
+ 
+ impl ImageRendererError {
+     /// Box a backend-specific error value.
+     #[must_use]
+-    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
+-        Self::Backend(Box::new(error))
++    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
++        Self::Backend(error.into())
+     }
+ }
+ 
+diff --git a/imaging_skia/src/gpu_readback.rs b/imaging_skia/src/gpu_readback.rs
+index fca64ee..433ebb8 100644
+--- a/imaging_skia/src/gpu_readback.rs
++++ b/imaging_skia/src/gpu_readback.rs
+@@ -212,5 +212,6 @@ pub(crate) fn create_texture(
+             | wgpu::TextureUsages::TEXTURE_BINDING
+             | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+diff --git a/imaging_skia/src/tests.rs b/imaging_skia/src/tests.rs
+index b48e3b4..c9a448d 100644
+--- a/imaging_skia/src/tests.rs
++++ b/imaging_skia/src/tests.rs
+@@ -624,6 +624,7 @@ fn gpu_render_target_texture(device: &wgpu::Device, width: u32, height: u32) ->
+         format: wgpu::TextureFormat::Rgba8Unorm,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+ 
+diff --git a/imaging_vello/Cargo.toml b/imaging_vello/Cargo.toml
+index 5652731..ce1f73f 100644
+--- a/imaging_vello/Cargo.toml
++++ b/imaging_vello/Cargo.toml
+@@ -15,7 +15,7 @@ imaging = { features = ["std"], workspace = true }
+ imaging_wgpu = { default-features = false, workspace = true }
+ kurbo = { default-features = true, workspace = true }
+ peniko = { default-features = true, workspace = true }
+-vello = { default-features = false, features = ["wgpu"], version = "0.12.1" }
++vello = { default-features = false, features = ["wgpu"], version = "0.12.1", path = "../../vello" }
+ 
+ [dev-dependencies]
+ pollster.workspace = true
+diff --git a/imaging_vello/src/lib.rs b/imaging_vello/src/lib.rs
+index 77da6b7..5e6935b 100644
+--- a/imaging_vello/src/lib.rs
++++ b/imaging_vello/src/lib.rs
+@@ -788,6 +788,7 @@ mod tests {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         };
+         let texture = device.create_texture(&descriptor);
+         let write = |pixel: [u8; 4]| {
+@@ -1046,6 +1047,7 @@ mod tests {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let native = renderer.encode_scene(&scene, 32, 32).unwrap();
+@@ -1090,6 +1092,7 @@ mod tests {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let mut source = &scene;
+diff --git a/imaging_vello/src/wgpu_support.rs b/imaging_vello/src/wgpu_support.rs
+index 943ae1b..d8c6ccf 100644
+--- a/imaging_vello/src/wgpu_support.rs
++++ b/imaging_vello/src/wgpu_support.rs
+@@ -211,6 +211,7 @@ pub(crate) fn create_texture(device: &wgpu::Device, width: u32, height: u32) ->
+             | wgpu::TextureUsages::TEXTURE_BINDING
+             | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+ 
+diff --git a/imaging_vello_cpu/Cargo.toml b/imaging_vello_cpu/Cargo.toml
+index 6844c18..2e2603e 100644
+--- a/imaging_vello_cpu/Cargo.toml
++++ b/imaging_vello_cpu/Cargo.toml
+@@ -17,7 +17,7 @@ imaging.workspace = true
+ kurbo.workspace = true
+ peniko.workspace = true
+ vello_common.workspace = true
+-vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], version = "0.5.0" }
++vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], path = "../../vello_cpu", version = "0.5.0" }
+ 
+ [lints]
+ workspace = true
 diff --git a/imaging_vello_hybrid/Cargo.toml b/imaging_vello_hybrid/Cargo.toml
-index ca28621..a11bcaa 100644
+index 93b9bde..5e40e56 100644
 --- a/imaging_vello_hybrid/Cargo.toml
 +++ b/imaging_vello_hybrid/Cargo.toml
 @@ -11,11 +11,12 @@ keywords = ["gpu", "graphics", "imaging", "rendering", "vello"]
@@ -12,24 +151,20 @@ index ca28621..a11bcaa 100644
  imaging_wgpu = { default-features = false, workspace = true }
  kurbo = { default-features = true, workspace = true }
  peniko = { default-features = true, workspace = true }
-+skrifa = "0.49.0"
++skrifa = "0.50.0"
  vello_common = { default-features = true, workspace = true }
  vello_gpu = { features = ["all_shader_features", "text", "wgpu"], workspace = true }
  wgpu = { features = [
 diff --git a/imaging_vello_hybrid/src/image_registry.rs b/imaging_vello_hybrid/src/image_registry.rs
-index 29a3966..7f52af1 100644
+index e21c899..b6d678d 100644
 --- a/imaging_vello_hybrid/src/image_registry.rs
 +++ b/imaging_vello_hybrid/src/image_registry.rs
-@@ -77,10 +77,19 @@ pub(crate) struct HybridImageUploadSession<'a> {
+@@ -87,10 +87,15 @@ pub(crate) struct HybridImageUploadSession<'a> {
  impl HybridImageUploadSession<'_> {
      pub(crate) fn resolve_image(&mut self, data: &ImageData) -> Result<Arc<ImageTexture>, Error> {
          let key = ImageKey::derive(data);
--        if let Some((image, _)) = self.pending.iter().find(|(image, _)| image.key == key) {
-+        if let Some((image, _)) = self
-+            .pending
-+            .iter()
-+            .find(|(image, _)| image.key == Some(key))
-+        {
+-        if let Some((image, _, _)) = self.pending.iter().find(|(image, _, _)| image.key == key) {
++        if let Some((image, _, _)) = self.pending.iter().find(|(image, _, _)| image.key == Some(key)) {
              return Ok(Arc::clone(&image.texture));
          }
 -        if let Some(index) = self.registry.live.iter().position(|image| image.key == key) {
@@ -42,7 +177,7 @@ index 29a3966..7f52af1 100644
              let image = self.registry.live.remove(index).unwrap();
              let texture = Arc::clone(&image.texture);
              self.registry.live.push_back(image);
-@@ -105,11 +114,42 @@ impl HybridImageUploadSession<'_> {
+@@ -115,11 +120,42 @@ impl HybridImageUploadSession<'_> {
          let ImageSource::Pixmap(pixmap) = ImageSource::from_peniko_image_data(data) else {
              unreachable!("peniko image conversion always produces a pixmap");
          };
@@ -56,10 +191,10 @@ index 29a3966..7f52af1 100644
 +        &mut self,
 +        pixmap: &Arc<Pixmap>,
 +    ) -> Result<Arc<ImageTexture>, Error> {
-+        if let Some((image, _)) = self
++        if let Some((image, _, _)) = self
 +            .pending
 +            .iter()
-+            .find(|(_, pixels)| Arc::ptr_eq(pixels, pixmap))
++            .find(|(_, pixels, _)| Arc::ptr_eq(pixels, pixmap))
 +        {
 +            return Ok(Arc::clone(&image.texture));
 +        }
@@ -88,16 +223,24 @@ index 29a3966..7f52af1 100644
                  depth_or_array_layers: 1,
              },
              mip_level_count: 1,
-@@ -127,7 +167,7 @@ impl HybridImageUploadSession<'_> {
+@@ -128,6 +164,7 @@ impl HybridImageUploadSession<'_> {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let image = Arc::new(ImageTexture {
+             binding: ImageTextureBinding::View(
+@@ -139,7 +176,7 @@ impl HybridImageUploadSession<'_> {
              RegisteredImage {
                  key,
-                 texture: Arc::clone(&texture),
+                 texture: Arc::clone(&image),
 -                bytes: u64::from(data.width) * u64::from(data.height) * 4,
 +                bytes: u64::from(width) * u64::from(height) * 4,
              },
              pixmap,
-         ));
-@@ -151,8 +191,10 @@ impl HybridImageUploadSession<'_> {
+             texture,
+@@ -163,8 +200,10 @@ impl HybridImageUploadSession<'_> {
                  },
                  texture.size(),
              );
@@ -110,7 +253,7 @@ index 29a3966..7f52af1 100644
          }
          self.queue.submit([]);
      }
-@@ -160,7 +202,7 @@ impl HybridImageUploadSession<'_> {
+@@ -172,7 +211,7 @@ impl HybridImageUploadSession<'_> {
  
  #[derive(Debug)]
  struct RegisteredImage {
@@ -120,10 +263,10 @@ index 29a3966..7f52af1 100644
      bytes: u64,
  }
 diff --git a/imaging_vello_hybrid/src/lib.rs b/imaging_vello_hybrid/src/lib.rs
-index 36bc918..edd9ae3 100644
+index a103f43..c200f66 100644
 --- a/imaging_vello_hybrid/src/lib.rs
 +++ b/imaging_vello_hybrid/src/lib.rs
-@@ -242,6 +242,9 @@ use crate::wgpu_support::{
+@@ -246,6 +246,9 @@ use crate::wgpu_support::{
  
  pub use scene::VelloHybridScene;
  pub use scene_sink::VelloHybridSceneSink;
@@ -133,31 +276,16 @@ index 36bc918..edd9ae3 100644
  
  /// Errors that can occur when rendering via Vello hybrid.
  #[derive(Debug)]
-@@ -309,7 +312,7 @@ impl VelloHybridRendererState {
+@@ -454,6 +457,7 @@ impl VelloHybridRenderer {
+         let mut memory = MemorySettings::default();
+         // Vello clamps the ceiling to the device limit during initialization.
+         memory.layers_config.max_texture_size = SizeU16::new(u16::MAX);
++        memory.glyph_atlas_config.atlas_size = (1024, 1024);
+         memory
      }
  
-     fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
--        let (renderer, resources) = vello_gpu::Renderer::new(
-+        let (renderer, resources) = vello_gpu::Renderer::new_with(
-             &device,
-             &queue,
-             &RenderTargetConfig {
-@@ -317,6 +320,13 @@ impl VelloHybridRendererState {
-                 width: 1,
-                 height: 1,
-             },
-+            vello_gpu::RenderSettings::default().with_memory_settings(vello_gpu::MemorySettings {
-+                glyph_atlas_config: vello_common::multi_atlas::AtlasConfig {
-+                    atlas_size: (1024, 1024),
-+                    ..Default::default()
-+                },
-+                ..Default::default()
-+            }),
-         );
- 
-         Self {
-@@ -396,6 +406,31 @@ impl VelloHybridRenderer {
-         }
+@@ -540,6 +544,31 @@ impl VelloHybridRenderer {
+         Ok(())
      }
  
 +    /// Glyph atlas residency and cumulative hit/miss counts.
@@ -188,14 +316,33 @@ index 36bc918..edd9ae3 100644
      /// Set the tolerance used when converting shapes to paths.
      pub fn set_tolerance(&mut self, tolerance: f64) {
          self.state.tolerance = tolerance;
-@@ -443,12 +478,33 @@ impl VelloHybridRenderer {
+@@ -569,6 +598,7 @@ impl VelloHybridRenderer {
+             &mut scene,
+             u32::from(width),
+             u32::from(height),
++            false,
+             Some(&mut contexts),
+         )
+         .map_err(|error| SceneRenderError { error, contexts })
+@@ -579,6 +609,7 @@ impl VelloHybridRenderer {
+         source: &mut S,
+         width: u32,
+         height: u32,
++        cache_frame_glyphs: bool,
+         error_contexts: Option<&mut Vec<ContextNote>>,
+     ) -> Result<VelloHybridScene, Error> {
+         source.validate().map_err(Error::InvalidSource)?;
+@@ -589,6 +620,9 @@ impl VelloHybridRenderer {
          {
              let mut sink = VelloHybridSceneSink::with_renderer(&mut native, self);
              sink.set_tolerance(tolerance);
-+            sink.enable_frame_glyph_cache();
-             source.paint_into(&mut sink);
-             sink.finish()?;
-         }
++            if cache_frame_glyphs {
++                sink.enable_frame_glyph_cache();
++            }
+             if error_contexts.is_some() {
+                 sink.enable_context_trace();
+             }
+@@ -600,6 +634,26 @@ impl VelloHybridRenderer {
          Ok(native)
      }
  
@@ -206,7 +353,7 @@ index 36bc918..edd9ae3 100644
 +        width: u32,
 +        height: u32,
 +    ) -> Result<(), Error> {
-+        let native = self.encode_source(source, width, height)?;
++        let native = self.encode_source(source, width, height, true, None)?;
 +        let result = self.render_to_texture_view(&native, view, width, height);
 +        if result.is_err() {
 +            // A failed atlas flush may have drained unsubmitted raster work.
@@ -222,29 +369,29 @@ index 36bc918..edd9ae3 100644
      /// Render a native [`VelloHybridScene`] into a caller-provided texture view.
      ///
      /// Use a view of mip level zero and pass the dimensions of the underlying texture.
-@@ -518,10 +574,7 @@ impl TextureRenderer for VelloHybridRenderer {
+@@ -676,10 +730,7 @@ impl TextureRenderer for VelloHybridRenderer {
          source: &mut dyn RenderSource,
          target: TextureViewTarget,
      ) -> Result<(), TextureRendererError> {
 -        let native = self
--            .encode_source(source, target.width, target.height)
+-            .encode_source(source, target.width, target.height, None)
 -            .map_err(map_texture_renderer_error)?;
 -        self.render_to_texture_view(&native, &target.view, target.width, target.height)
 +        self.render_immediate_source(source, &target.view, target.width, target.height)
              .map_err(map_texture_renderer_error)
      }
  
-@@ -531,9 +584,6 @@ impl TextureRenderer for VelloHybridRenderer {
+@@ -689,9 +740,6 @@ impl TextureRenderer for VelloHybridRenderer {
          width: u32,
          height: u32,
-     ) -> Result<Self::Texture, TextureRendererError> {
+     ) -> Result<wgpu::Texture, TextureRendererError> {
 -        let native = self
--            .encode_source(source, width, height)
+-            .encode_source(source, width, height, None)
 -            .map_err(map_texture_renderer_error)?;
          let (target_width, target_height) = VelloHybridRendererState::checked_size(width, height)
              .map_err(map_texture_renderer_error)?;
          let texture = create_texture(
-@@ -542,8 +592,8 @@ impl TextureRenderer for VelloHybridRenderer {
+@@ -700,8 +748,8 @@ impl TextureRenderer for VelloHybridRenderer {
              u32::from(target_height),
          );
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -255,8 +402,48 @@ index 36bc918..edd9ae3 100644
              &texture_view,
              u32::from(target_width),
              u32::from(target_height),
+@@ -1064,6 +1112,7 @@ mod tests {
+                 format,
+                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             });
+             queue.write_texture(
+                 texture.as_image_copy(),
+@@ -1170,6 +1219,7 @@ mod tests {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         };
+         let texture = device.create_texture(&descriptor);
+         let write = |pixel: [u8; 4]| {
+@@ -1699,6 +1749,7 @@ mod tests {
+             format: TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let native = renderer.encode_scene(&scene, 24, 24).unwrap();
+@@ -1746,6 +1797,7 @@ mod tests {
+             format: TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let native = renderer.encode_scene(&scene, 24, 24).unwrap();
+@@ -1791,6 +1843,7 @@ mod tests {
+             format: TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let mut source = &scene;
 diff --git a/imaging_vello_hybrid/src/scene_sink.rs b/imaging_vello_hybrid/src/scene_sink.rs
-index 15b4cc8..86c9276 100644
+index 5922d28..9babc40 100644
 --- a/imaging_vello_hybrid/src/scene_sink.rs
 +++ b/imaging_vello_hybrid/src/scene_sink.rs
 @@ -15,6 +15,7 @@ use imaging::{
@@ -275,7 +462,7 @@ index 15b4cc8..86c9276 100644
      resources: SceneSinkResources<'a>,
      image_upload: Option<HybridImageUploadSession<'a>>,
      tolerance: f64,
-@@ -142,6 +144,7 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -150,6 +152,7 @@ impl<'a> VelloHybridSceneSink<'a> {
              images: &mut scene.images,
              scene_renderer: &mut scene.renderer,
              finished: false,
@@ -283,7 +470,7 @@ index 15b4cc8..86c9276 100644
              resources: SceneSinkResources::Owned(Box::default()),
              image_upload: None,
              tolerance: 0.1,
-@@ -177,6 +180,7 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -186,6 +189,7 @@ impl<'a> VelloHybridSceneSink<'a> {
              images: &mut scene.images,
              scene_renderer: &mut scene.renderer,
              finished: false,
@@ -291,7 +478,7 @@ index 15b4cc8..86c9276 100644
              resources: SceneSinkResources::Borrowed(&mut state.resources),
              image_upload: Some(image_upload),
              tolerance: 0.1,
-@@ -185,6 +189,11 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -195,6 +199,11 @@ impl<'a> VelloHybridSceneSink<'a> {
          }
      }
  
@@ -303,7 +490,7 @@ index 15b4cc8..86c9276 100644
      /// Set the tolerance used when converting rounded rectangles to paths.
      pub fn set_tolerance(&mut self, tolerance: f64) {
          self.tolerance = tolerance;
-@@ -200,7 +209,16 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -224,7 +233,16 @@ impl<'a> VelloHybridSceneSink<'a> {
          } else if !self.layer_stack.is_empty() {
              Err(Error::Internal("unbalanced layer stack"))
          } else {
@@ -321,7 +508,7 @@ index 15b4cc8..86c9276 100644
          };
  
          if result.is_err() {
-@@ -274,19 +292,22 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -312,19 +330,22 @@ impl<'a> VelloHybridSceneSink<'a> {
  
      fn retain_texture(&mut self, binding: Arc<ImageTexture>) -> ImageSource {
          let may_have_transparency = binding.may_have_transparency;
@@ -353,7 +540,7 @@ index 15b4cc8..86c9276 100644
      }
  
      fn geometry_to_path(&self, geom: GeometryRef<'_>) -> kurbo::BezPath {
-@@ -331,24 +352,70 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -369,23 +390,70 @@ impl<'a> VelloHybridSceneSink<'a> {
              self.set_error_once(Error::UnsupportedGlyphBlend);
              return;
          }
@@ -425,9 +612,8 @@ index 15b4cc8..86c9276 100644
 -        self.scene.set_blend_mode(glyph_run.composite.blend);
 +        self.scene.set_blend_mode(blend);
          self.scene.set_paint(paint);
--        // TODO: Revisit this allocation. `PaintSink` currently gives us a
--        // one-shot iterator, while glifo's glyph builders need a cloneable
--        // glyph source.
+-        // Buffer the one-shot `PaintSink` iterator so Glifo can clone a slice
+-        // iterator without copying the glyph buffer.
 -        let glyphs = glyphs
 -            .map(|glyph| VelloGlyph {
 -                id: glyph.id,
@@ -438,7 +624,7 @@ index 15b4cc8..86c9276 100644
  
          match glyph_run.style {
              Style::Fill(fill) => self.scene.set_fill_rule(*fill),
-@@ -359,6 +426,10 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -396,6 +464,10 @@ impl<'a> VelloHybridSceneSink<'a> {
                  let builder = self
                      .scene
                      .glyph_run(resources, glyph_run.font)
@@ -449,28 +635,40 @@ index 15b4cc8..86c9276 100644
                      .font_size(glyph_run.font_size)
                      .font_embolden(glifo::FontEmbolden::new(kurbo::Diagonal2::new(
                          glyph_run.font_embolden.x,
-@@ -372,8 +443,8 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -409,8 +481,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                      builder
                  };
                  match glyph_run.style {
--                    Style::Fill(_) => builder.fill_glyphs(glyphs.into_iter()),
--                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.into_iter()),
+-                    Style::Fill(_) => builder.fill_glyphs(glyphs.iter().copied()),
+-                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
 +                    Style::Fill(_) => builder.fill_glyphs(glyphs),
 +                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
                  }
              }
              SceneSinkResources::Owned(cache) => {
-@@ -399,8 +470,8 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -436,8 +508,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                      builder
                  };
                  match glyph_run.style {
--                    Style::Fill(_) => builder.fill_glyphs(glyphs.into_iter()),
--                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.into_iter()),
+-                    Style::Fill(_) => builder.fill_glyphs(glyphs.iter().copied()),
+-                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
 +                    Style::Fill(_) => builder.fill_glyphs(glyphs),
 +                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
                  }
              }
          };
+diff --git a/imaging_vello_hybrid/src/wgpu_support.rs b/imaging_vello_hybrid/src/wgpu_support.rs
+index 10fa4a3..47b485a 100644
+--- a/imaging_vello_hybrid/src/wgpu_support.rs
++++ b/imaging_vello_hybrid/src/wgpu_support.rs
+@@ -246,6 +246,7 @@ pub(crate) fn create_texture(device: &wgpu::Device, width: u32, height: u32) ->
+             | wgpu::TextureUsages::TEXTURE_BINDING
+             | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+ 
 diff --git a/imaging_vello_hybrid/tests/glyph_atlas.rs b/imaging_vello_hybrid/tests/glyph_atlas.rs
 new file mode 100644
 index 0000000..466b4c6
@@ -794,6 +992,37 @@ index 0000000..466b4c6
 +        after.entries + 1
 +    );
 +}
+diff --git a/imaging_wgpu/src/lib.rs b/imaging_wgpu/src/lib.rs
+index 82f2ee9..d5ede04 100644
+--- a/imaging_wgpu/src/lib.rs
++++ b/imaging_wgpu/src/lib.rs
+@@ -12,7 +12,7 @@
+ 
+ mod headless;
+ 
+-use imaging::render::{ImageRenderer, RenderSource};
++use imaging::render::{BackendError, ImageRenderer, RenderSource};
+ use std::boxed::Box;
+ 
+ pub use headless::{HeadlessDevice, HeadlessInitError, request_headless_device};
+@@ -140,14 +140,14 @@ pub enum TextureRendererError {
+     /// Unsupported-feature failure.
+     Unsupported(imaging::render::RenderUnsupportedError),
+     /// Backend-specific rendering error.
+-    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
++    Backend(Box<BackendError>),
+ }
+ 
+ impl TextureRendererError {
+     /// Box a backend-specific error value.
+     #[must_use]
+-    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
+-        Self::Backend(Box::new(error))
++    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
++        Self::Backend(error.into())
+     }
+ }
+ 
 diff --git a/test_assets/fonts/Atlas-fixtures.md b/test_assets/fonts/Atlas-fixtures.md
 new file mode 100644
 index 0000000..92586d0
@@ -911,81 +1140,3 @@ oLQ)-AF@qG;y;2|<2JQw%1}+Bn1_lQPW+nzE<_1T`2F8Xa08rs>asU7T
 literal 0
 HcmV?d00001
 
-diff --git a/imaging_vello_cpu/Cargo.toml b/imaging_vello_cpu/Cargo.toml
---- a/imaging_vello_cpu/Cargo.toml
-+++ b/imaging_vello_cpu/Cargo.toml
-@@ -17,7 +17,7 @@
- kurbo.workspace = true
- peniko.workspace = true
- vello_common.workspace = true
--vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], version = "0.4.0" }
-+vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], path = "../../vello_cpu", version = "0.4.0" }
- 
- [lints]
- workspace = true
-diff --git a/imaging/src/render.rs b/imaging/src/render.rs
---- a/imaging/src/render.rs
-+++ b/imaging/src/render.rs
-@@ -223,6 +223,14 @@
-     }
- }
-
-+/// Backend error object. Browser GPU errors can hold thread-local JavaScript values.
-+#[cfg(target_arch = "wasm32")]
-+pub type BackendError = dyn core::error::Error + 'static;
-+
-+/// Backend error object. Native backends can transfer errors between threads.
-+#[cfg(not(target_arch = "wasm32"))]
-+pub type BackendError = dyn core::error::Error + Send + Sync + 'static;
-+
- /// Shared image-rendering error type for image renderers.
- #[derive(Debug)]
- pub enum ImageRendererError {
-@@ -235,14 +243,14 @@
-     /// GPU readback failure.
-     Readback(GpuReadbackError),
-     /// Backend-specific rendering error.
--    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
-+    Backend(Box<BackendError>),
- }
-
- impl ImageRendererError {
-     /// Box a backend-specific error value.
-     #[must_use]
--    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
--        Self::Backend(Box::new(error))
-+    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
-+        Self::Backend(error.into())
-     }
- }
-
-diff --git a/imaging_wgpu/src/lib.rs b/imaging_wgpu/src/lib.rs
---- a/imaging_wgpu/src/lib.rs
-+++ b/imaging_wgpu/src/lib.rs
-@@ -10,7 +10,7 @@
- #![deny(unsafe_code)]
- #![cfg_attr(not(test), warn(unused_crate_dependencies))]
-
--use imaging::render::{ImageRenderer, RenderSource};
-+use imaging::render::{BackendError, ImageRenderer, RenderSource};
- use std::boxed::Box;
-
- pub use wgpu;
-@@ -134,14 +134,14 @@
-     /// Unsupported-feature failure.
-     Unsupported(imaging::render::RenderUnsupportedError),
-     /// Backend-specific rendering error.
--    Backend(Box<dyn core::error::Error + Send + Sync + 'static>),
-+    Backend(Box<BackendError>),
- }
-
- impl TextureRendererError {
-     /// Box a backend-specific error value.
-     #[must_use]
--    pub fn backend(error: impl core::error::Error + Send + Sync + 'static) -> Self {
--        Self::Backend(Box::new(error))
-+    pub fn backend(error: impl Into<Box<BackendError>>) -> Self {
-+        Self::Backend(error.into())
-     }
- }
- 

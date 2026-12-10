@@ -11,7 +11,12 @@ imaging_vello_cpu = { path = "../staging/imaging/imaging_vello_cpu" }
 kurbo = "0.13.1"
 peniko = "0.6.1"
 pollster = "1.0.0"
-wgpu = "30.0.2"
+wgpu = "31.0.1"
+imaging_vello = { path = "../staging/imaging/imaging_vello" }
+vello = { path = "../staging/vello", features = ["wgpu-profiler"] }
+glyphon = { path = "../staging/glyphon" }
+wgpu-font-renderer = { path = "../staging/wgpu-font-renderer" }
+sluggrs_skylines = "=0.3.6"
 [[test]]
 name = "glyph_atlas"
 path = "../staging/imaging/imaging_vello_hybrid/tests/glyph_atlas.rs"

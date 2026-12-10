@@ -1,11 +1,12 @@
 diff --git a/Cargo.toml b/Cargo.toml
+index ce1e27e81be6df41d3ae73a1857ce3688fa02a91..a3079748b78e159c7c0bf9956207e48187caa17b 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -124,6 +124,7 @@
+@@ -124,6 +124,7 @@ default-features = false
  version = "0.1.0"
  
  [dependencies.glifo]
 +path = "../glifo"
- version = "0.5.0"
+ version = "0.6.0"
  optional = true
  default-features = false

@@ -1,5 +1,5 @@
 diff --git a/src/atlas/cache.rs b/src/atlas/cache.rs
-index 717ea2b..9808212 100644
+index 717ea2b215ac93df13383736ea011f9a98abcfe9..9808212fa0398fe558c98b84c86d62e7325f71e8 100644
 --- a/src/atlas/cache.rs
 +++ b/src/atlas/cache.rs
 @@ -5,11 +5,10 @@
@@ -236,7 +236,7 @@ index 717ea2b..9808212 100644
  
  /// Key for variable font caches (owned version).
 diff --git a/src/atlas/key.rs b/src/atlas/key.rs
-index efabfb5..de0e8ee 100644
+index efabfb51a598db6818259c5a0a8d3be331483ba2..de0e8ee21d4a80035e5bbe8d4a0ae828d763afb7 100644
 --- a/src/atlas/key.rs
 +++ b/src/atlas/key.rs
 @@ -17,7 +17,7 @@ use core_maths::CoreFloat as _;
@@ -398,7 +398,7 @@ index efabfb5..de0e8ee 100644
              packed,
              FontEmbolden::default(),
 diff --git a/src/atlas/mod.rs b/src/atlas/mod.rs
-index d9b5c29..72007ca 100644
+index 3121ea180a0c21696423483ccc1f263cc4512a33..c8251945eee6b5627e0ab0429453664ebbb0e11c 100644
 --- a/src/atlas/mod.rs
 +++ b/src/atlas/mod.rs
 @@ -21,8 +21,8 @@ mod region;
@@ -413,7 +413,7 @@ index d9b5c29..72007ca 100644
  pub use commands::{AtlasCommand, AtlasCommandRecorder, AtlasPaint};
  pub use key::GlyphCacheKey;
 diff --git a/src/glyph.rs b/src/glyph.rs
-index b0bea9f..858253a 100644
+index a26219f691af48079c53cbc597eb0aa56a44e59a..969818eba8343defc906cbf56f187c737191b44c 100644
 --- a/src/glyph.rs
 +++ b/src/glyph.rs
 @@ -99,7 +99,7 @@ pub enum GlyphSkipReason {
@@ -443,7 +443,7 @@ index b0bea9f..858253a 100644
      /// The rectangular area that should be filled with the bitmap when painting.
      pub(crate) area: Rect,
  }
-@@ -504,15 +508,24 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -517,15 +521,24 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
              // also be assumed to be the case for any other potential backend.)
              // Therefore, we can calculate the relative paint transform for
              // the glyph by pre-concatenating it with the inverted outline transform.
@@ -471,7 +471,7 @@ index b0bea9f..858253a 100644
                      BLACK,
                      BLACK_PACKED,
                      font_embolden,
-@@ -527,6 +540,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -540,6 +553,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                      cached_slot,
                      outline_transform,
                      CachedGlyphType::Outline,
@@ -479,7 +479,7 @@ index b0bea9f..858253a 100644
                  );
                  continue;
              }
-@@ -553,8 +567,10 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -566,8 +580,10 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                      font_index: font_info.index,
                      glyph_id: glyph.id,
                      size_bits: draw_props.font_size.to_bits(),
@@ -490,7 +490,7 @@ index b0bea9f..858253a 100644
                      context_color,
                      context_color_packed,
                      embolden_x_bits: 0,
-@@ -566,6 +582,10 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -579,6 +595,10 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                  });
  
                  if let Some(ref key) = cache_key
@@ -501,7 +501,7 @@ index b0bea9f..858253a 100644
                      && let Some(cached_slot) = self.atlas_cacher.get(key)
                  {
                      // Use fractional scaled_bbox dimensions to preserve sub-pixel accuracy.
-@@ -580,6 +600,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -593,6 +613,7 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                          cached_slot,
                          outline_transform,
                          CachedGlyphType::Colr(area),
@@ -509,7 +509,7 @@ index b0bea9f..858253a 100644
                      );
                      continue;
                  }
-@@ -618,53 +639,19 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -631,53 +652,19 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
  
              // ── Bitmap Glyphs ────────────────────────────────────────────
              let mut bitmap_unavailable_reason = None;
@@ -571,7 +571,7 @@ index b0bea9f..858253a 100644
                      context_color: BLACK,
                      context_color_packed: BLACK_PACKED,
                      embolden_x_bits: 0,
-@@ -674,43 +661,78 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
+@@ -687,43 +674,78 @@ impl<'a, 'b, Glyphs: Iterator<Item = Glyph> + Clone> GlyphRunRenderer<'a, 'b, Gl
                      embolden_tolerance_bits: 0.1_f32.to_bits(),
                      var_coords: SmallVec::new(),
                  });
@@ -677,7 +677,7 @@ index b0bea9f..858253a 100644
              }
  
              // ── Outline Glyphs ──────────────────────────────────────────
-@@ -1016,7 +1038,13 @@ impl<'a, B> GlyphRunBuilder<'a, B> {
+@@ -1029,7 +1051,13 @@ impl<'a, B> GlyphRunBuilder<'a, B> {
  
      /// Set normalized variation coordinates for variable fonts.
      pub fn normalized_coords(mut self, coords: &'a [NormalizedCoord]) -> Self {
@@ -692,7 +692,7 @@ index b0bea9f..858253a 100644
          self
      }
  }
-@@ -1314,11 +1342,97 @@ fn calculate_outline_transform(
+@@ -1327,11 +1355,97 @@ fn calculate_outline_transform(
      Affine::new(final_transform)
  }
  
@@ -791,7 +791,7 @@ index b0bea9f..858253a 100644
      // Scale factor already accounts for ppem, so we can just draw in the size of the
      // actual image
      let area = Rect::new(
-@@ -1330,6 +1444,7 @@ fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphType<'static> {
+@@ -1343,6 +1457,7 @@ fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphType<'static> {
  
      GlyphType::Bitmap(GlyphBitmap {
          pixmap: Arc::new(pixmap),
@@ -799,7 +799,7 @@ index b0bea9f..858253a 100644
          area,
      })
  }
-@@ -1344,7 +1459,7 @@ fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphType<'static> {
+@@ -1357,7 +1472,7 @@ fn create_bitmap_glyph(pixmap: Pixmap) -> GlyphType<'static> {
  /// - Special handling for Apple Color Emoji
  fn calculate_bitmap_transform(
      glyph: Glyph,
@@ -808,7 +808,7 @@ index b0bea9f..858253a 100644
      draw_props: DrawProps,
      font_size: f32,
      upem: f32,
-@@ -1371,7 +1486,7 @@ fn calculate_bitmap_transform(
+@@ -1384,7 +1499,7 @@ fn calculate_bitmap_transform(
          Origin::TopLeft => Vec2::default(),
          Origin::BottomLeft => Vec2 {
              x: 0.,
@@ -818,7 +818,7 @@ index b0bea9f..858253a 100644
      };
  
 diff --git a/src/renderer.rs b/src/renderer.rs
-index 3347cd6..d282214 100644
+index 3347cd684798f8e28145e7835136d9802aaea71b..d28221424fa3caf61d9d86cf6f112645b6eecd44 100644
 --- a/src/renderer.rs
 +++ b/src/renderer.rs
 @@ -4,7 +4,7 @@

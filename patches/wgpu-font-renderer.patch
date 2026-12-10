@@ -1,0 +1,157 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index b3a41e3..61bd980 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -20,7 +20,7 @@ unstable-internals = []
+ 
+ [dependencies]
+ # Only the shader front end. The application picks the backends on its own `wgpu` dependency.
+-wgpu = { version = "30", default-features = false, features = ["wgsl"] }
++wgpu = { version = "31.0.1", default-features = false, features = ["wgsl"] }
+ # Capped by swash, which accepts skrifa up to 0.44; a newer skrifa would put two copies in the tree.
+ skrifa = { version = "0.44", default-features = false, features = ["std"] }
+ # Shaping and text analysis only; `scale` and `render` are unused.
+@@ -31,7 +31,7 @@ etagere = "0.3.0"
+ [dev-dependencies]
+ winit = "0.30"
+ # Backends for the tests, the benchmark and the example.
+-wgpu = { version = "30" }
++wgpu = { version = "31.0.1" }
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+ pollster = "1.0"
+diff --git a/benches/shader.rs b/benches/shader.rs
+index 0ae88be..9494f13 100644
+--- a/benches/shader.rs
++++ b/benches/shader.rs
+@@ -812,6 +812,7 @@ pub(crate) mod native {
+             format: config.format,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let view = texture.create_view(&Default::default());
+         let timestamps = (!features.is_empty()).then(|| {
+diff --git a/benches/vs-glyphon/Cargo.toml b/benches/vs-glyphon/Cargo.toml
+index 3d9b575..129c1a4 100644
+--- a/benches/vs-glyphon/Cargo.toml
++++ b/benches/vs-glyphon/Cargo.toml
+@@ -12,8 +12,8 @@ harness = false
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ wgpu-font-renderer = { path = "../..", features = ["unstable-internals"] }
+-wgpu = "30"
+-glyphon = "0.12"
++wgpu = "31.0.1"
++glyphon = { path = "../../../glyphon" }
+ ab_glyph = "0.2"
+ skrifa = { version = "0.44", default-features = false, features = ["std"] }
+ etagere = "0.3.0"
+diff --git a/benches/vs-glyphon/harness.rs b/benches/vs-glyphon/harness.rs
+index 7d740da..24f48d0 100644
+--- a/benches/vs-glyphon/harness.rs
++++ b/benches/vs-glyphon/harness.rs
+@@ -737,6 +737,7 @@ pub fn run() -> Result<()> {
+         format: FORMAT,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     });
+     let gpu = Gpu {
+         view: texture.create_view(&Default::default()),
+diff --git a/benches/vs-glyphon/quality.rs b/benches/vs-glyphon/quality.rs
+index 8facd4a..0d2f8af 100644
+--- a/benches/vs-glyphon/quality.rs
++++ b/benches/vs-glyphon/quality.rs
+@@ -162,6 +162,7 @@ fn render_grid(
+         format: wgpu::TextureFormat::Rgba8Unorm,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     });
+     let view = texture.create_view(&Default::default());
+     let mut renderers = Vec::new();
+diff --git a/benches/vs-glyphon/raster.rs b/benches/vs-glyphon/raster.rs
+index 09e6897..7d77646 100644
+--- a/benches/vs-glyphon/raster.rs
++++ b/benches/vs-glyphon/raster.rs
+@@ -152,6 +152,7 @@ pub(super) fn run(gpu: &Gpu, scenes: &[Scene], rounds: usize) -> Result<Value> {
+             format: wgpu::TextureFormat::R8Unorm,
+             usage: wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         gpu.queue.submit([]);
+         gpu.wait()?;
+diff --git a/src/atlas.rs b/src/atlas.rs
+index c2993c8..df8a1e8 100644
+--- a/src/atlas.rs
++++ b/src/atlas.rs
+@@ -115,6 +115,7 @@ impl Atlas {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::TEXTURE_BINDING,
+             view_formats: &[],
++            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+         })
+     }
+     fn view_of(texture: &wgpu::Texture) -> wgpu::TextureView {
+diff --git a/src/renderer/bitmap.rs b/src/renderer/bitmap.rs
+index 61c79af..485f857 100644
+--- a/src/renderer/bitmap.rs
++++ b/src/renderer/bitmap.rs
+@@ -250,6 +250,7 @@ impl BitmapCache {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+         });
+         let view = texture.create_view(&Default::default());
+         let array = texture.create_view(&wgpu::TextureViewDescriptor {
+diff --git a/tests/common/draw.rs b/tests/common/draw.rs
+index 7574ee5..12cdf52 100644
+--- a/tests/common/draw.rs
++++ b/tests/common/draw.rs
+@@ -21,6 +21,7 @@ pub fn draw_pixels(
+         format: wgpu::TextureFormat::Rgba8Unorm,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     });
+     let view = texture.create_view(&Default::default());
+     let stride = (size[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+diff --git a/tests/common/probe.rs b/tests/common/probe.rs
+index d974277..1eb0916 100644
+--- a/tests/common/probe.rs
++++ b/tests/common/probe.rs
+@@ -175,6 +175,7 @@ impl Probe {
+             format,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let view = target.create_view(&Default::default());
+         let readback = device.create_buffer(&wgpu::BufferDescriptor {
+diff --git a/tests/lcd_pipeline.rs b/tests/lcd_pipeline.rs
+index 47c27c8..5bfb1d8 100644
+--- a/tests/lcd_pipeline.rs
++++ b/tests/lcd_pipeline.rs
+@@ -92,6 +92,7 @@ fn rectangle(device: &wgpu::Device, queue: &wgpu::Queue, right: f32) -> wgpu::Te
+         format: wgpu::TextureFormat::Rgba32Float,
+         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+         view_formats: &[],
++        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+     });
+     queue.write_texture(
+         texture.as_image_copy(),
+diff --git a/tests/text_pipeline.rs b/tests/text_pipeline.rs
+index 7934cba..f1e2767 100644
+--- a/tests/text_pipeline.rs
++++ b/tests/text_pipeline.rs
+@@ -124,6 +124,7 @@ fn draw_range_targets<R: std::ops::RangeBounds<usize> + Clone>(
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let view = texture.create_view(&Default::default());
+         let stride = (size[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)

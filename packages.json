@@ -88,7 +88,7 @@
     },
     {
       "name": "skia-bindings",
-      "version": "0.153.3",
+      "version": "0.158.0",
       "patch": "patches/skia-bindings.patch"
     }
   ],
@@ -224,7 +224,7 @@
       "name": "imaging",
       "url": "https://github.com/forest-rs/imaging.git",
       "branch": "main",
-      "rev": "e9123c47b719f392a4803b1587a865fca3660be6",
+      "rev": "b6a3c4a91717c0be90823f0fcdf92530006fdd92",
       "patch": "patches/imaging.patch",
       "workspace_packages": [
         {
@@ -254,38 +254,60 @@
       ],
       "replacements": [
         {
-          "from": "glifo = { default-features = false, version = \"0.5.0\" }",
-          "to": "glifo = { default-features = false, path = \"../glifo\", version = \"0.5.0\" }",
+          "from": "glifo = { default-features = false, version = \"0.6.0\" }",
+          "to": "glifo = { default-features = false, path = \"../glifo\", version = \"0.6.0\" }",
           "count": 1
         },
         {
-          "from": "vello_gpu = { default-features = false, version = \"0.4.0\" }",
-          "to": "vello_gpu = { default-features = false, path = \"../vello_gpu\", version = \"0.4.0\" }",
+          "from": "vello_gpu = { default-features = false, version = \"0.5.0\" }",
+          "to": "vello_gpu = { default-features = false, path = \"../vello_gpu\", version = \"0.5.0\" }",
           "count": 1
         }
       ]
     },
     {
       "name": "glifo",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "patch": "patches/glifo.patch"
     },
     {
       "name": "vello_gpu",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "patch": "patches/vello_gpu.patch",
       "replacements": [
         {
-          "from": "[dependencies.glifo]\nversion = \"0.5.0\"",
-          "to": "[dependencies.glifo]\npath = \"../glifo\"\nversion = \"0.5.0\"",
+          "from": "[dependencies.glifo]\nversion = \"0.6.0\"",
+          "to": "[dependencies.glifo]\npath = \"../glifo\"\nversion = \"0.6.0\"",
           "count": 1
         }
       ]
     },
     {
       "name": "vello_cpu",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "patch": "patches/vello_cpu.patch"
+    },
+    {
+      "name": "vello",
+      "version": "0.12.1",
+      "patch": "patches/vello.patch"
+    },
+    {
+      "name": "glyphon",
+      "version": "0.12.0",
+      "patch": "patches/glyphon.patch"
+    },
+    {
+      "name": "wgpu-font-renderer",
+      "url": "https://github.com/ValentinRio/wgpu-font-renderer.git",
+      "branch": "main",
+      "rev": "831beb37d2a6fc5e366d4acb6d23876df367ed44",
+      "patch": "patches/wgpu-font-renderer.patch"
+    },
+    {
+      "name": "wgpu-profiler",
+      "version": "0.28.0",
+      "patch": "patches/wgpu-profiler.patch"
     }
   ],
   "axum-websocket": [
