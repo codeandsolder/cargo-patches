@@ -141,7 +141,7 @@
   "vtkio-xml-security": [
     {
       "name": "quick-xml",
-      "version": "0.41.0",
+      "version": "0.42.0",
       "patch": "patches/quick-xml.patch"
     },
     {

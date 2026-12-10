@@ -1,6 +1,8 @@
+diff --git a/src/se/content.rs b/src/se/content.rs
+index ea5d85d..d53cdf5 100644
 --- a/src/se/content.rs
 +++ b/src/se/content.rs
-@@ -308,6 +308,7 @@
+@@ -308,6 +308,7 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
      #[inline]
      fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
          Ok(Seq {
@@ -8,7 +10,7 @@
              ser: self,
              // If sequence if empty, nothing will be serialized. Because sequence can be of `Option`s
              // we need to assume that writing indent may change the data and do not write anything
-@@ -415,6 +416,8 @@
+@@ -415,6 +416,8 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
  /// and reports it when the sequence ends
  pub struct Seq<'w, 'k, W: Write> {
      ser: ContentSerializer<'w, 'k, W>,
@@ -17,7 +19,7 @@
      /// Classification of the result of the last serialized element.
      last: WriteResult,
  }
-@@ -427,8 +430,24 @@
+@@ -427,8 +430,24 @@ impl<'w, 'i, W: Write> SerializeSeq for Seq<'w, 'i, W> {
      where
          T: ?Sized + Serialize,
      {
@@ -44,7 +46,7 @@
          self.ser.write_indent = self.last.allow_indent();
          Ok(())
      }
-@@ -594,6 +613,42 @@
+@@ -594,6 +613,42 @@ pub(super) mod tests {
          },
      }
  
