@@ -337,5 +337,12 @@
       "version": "0.1.31",
       "patch": "patches/tracing-attributes.patch"
     }
+  ],
+  "diskann": [
+    {
+      "name": "diskann",
+      "version": "0.56.0",
+      "patch": "patches/diskann.patch"
+    }
   ]
 }
