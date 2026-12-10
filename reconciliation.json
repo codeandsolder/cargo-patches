@@ -1,0 +1,99 @@
+[
+  {
+    "branch": "fix/cgmath-soundness-20261128",
+    "revision": "10197c6de9d2c8cee27fef1fbc61bdd408a08dcf",
+    "worktree": "/home/jan/build/cargo-patches-cgmath-soundness-20261128",
+    "pr": 24,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "a7807fb4d9e771e7d2692039f95c0bf7487fcdb9"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "fix/hashbrown-generation-20261126",
+    "revision": "c33c4bbf3ad077b3147070a10200195e685543c0",
+    "worktree": "/home/jan/worktrees/cargo-patches-hashbrown-20261126",
+    "pr": 18,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "d66428385f83e67a843225ef7860a8af75fbb709"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "fix/image-codec-owners-20261128",
+    "revision": "ff3e24f6f911bf2cefac0542d034c0e9641f9c0a",
+    "worktree": "/home/jan/worktrees/cargo-patches-image-codecs-20261128",
+    "pr": 33,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "01ac92a27a7ae3b3586ace501994355f561c65ef"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "fix/imaging-webgpu-errors-20261129",
+    "revision": "99b8bd1bed327a8435df274329d9a44ccc5afd73",
+    "worktree": "/home/jan/worktrees/cargo-patches-imaging-webgpu-20261129",
+    "pr": 50,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "f3694e0019893831f92b15bd446f776267495c34"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "fix/ksp-glam-034-20261126",
+    "revision": "c08f76c18780005ff9d91698fe3f72f2832dca4e",
+    "worktree": "/home/jan/worktrees/cargo-patches-ksp-math-20261126",
+    "pr": 17,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "6851c3e2ccebba5ee3f1295b94587732d3dd6027"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "patches/ksp-native-dependencies-20261126",
+    "revision": "90cbc4c5157b3f861b8b951aa474960f30919a33",
+    "worktree": "/home/jan/worktrees/cargo-patches-ksp-native-20261126",
+    "pr": 15,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "2f37efc43bcf0a1d81ca216298c4333d24146104"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "fix/vello-host-backends-20261126",
+    "revision": "098039007002aa63499fc6bf96343ad25a73c540",
+    "worktree": "/home/jan/worktrees/cargo-patches-vello-20261126",
+    "pr": 16,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "95d1c99a1cfb07a3c67344508e5067066cccee2a"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "fix/wayland-dependency-generation-20261126",
+    "revision": "d02c99d41c2206fcd90dad1a1aebef8e3583b9e8",
+    "worktree": "/home/jan/worktrees/cargo-patches-wayland-20261126",
+    "pr": 19,
+    "state": "MERGED",
+    "merge_commit": {
+      "oid": "458bcd43f74eac3dc2d767101bb73400d29b07f2"
+    },
+    "disposition": "Merged; retain original exact revision"
+  },
+  {
+    "branch": "refactor/wayland-fontations-20261128",
+    "revision": "7f77cdc5dbb3cf513e6c5c9ebec90b2dcb027f46",
+    "worktree": "/home/jan/worktrees/cargo-patches-wayland-fontations-20261128",
+    "pr": 45,
+    "state": "CLOSED",
+    "merge_commit": null,
+    "disposition": "Superseded by shared WindowChrome; retain original source only"
+  }
+]

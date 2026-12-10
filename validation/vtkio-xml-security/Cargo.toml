@@ -1,6 +1,0 @@
-[workspace]
-resolver = "2"
-members = ["vtkio", "quick-xml"]
-
-[patch.crates-io]
-quick-xml = { path = "quick-xml" }
