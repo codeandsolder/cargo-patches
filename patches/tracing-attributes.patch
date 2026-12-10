@@ -1,0 +1,252 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8f69067..98ae873 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -11,7 +11,7 @@
+ 
+ [package]
+ edition = "2018"
+-rust-version = "1.65.0"
++rust-version = "1.71"
+ name = "tracing-attributes"
+ version = "0.1.31"
+ authors = [
+@@ -116,7 +116,7 @@ version = "1.0.60"
+ version = "1.0.20"
+ 
+ [dependencies.syn]
+-version = "2.0"
++version = "3"
+ features = [
+     "full",
+     "parsing",
+@@ -155,3 +155,7 @@ check-cfg = [
+     "cfg(tracing_unstable)",
+     "cfg(unsound_local_offset)",
+ ]
++
++[[test]]
++name = "syn3_signature"
++path = "tests/syn3_signature.rs"
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+index 315c958..77ce564 100644
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -25,7 +25,7 @@ keywords = ["logging", "tracing", "macro", "instrument", "log"]
+ license = "MIT"
+ readme = "README.md"
+ edition = "2018"
+-rust-version = "1.65.0"
++rust-version = "1.71"
+ 
+ [lib]
+ proc-macro = true
+@@ -37,7 +37,7 @@ async-await = []
+ 
+ [dependencies]
+ proc-macro2 = "1.0.60"
+-syn = { version = "2.0", default-features = false, features = [
++syn = { version = "3", default-features = false, features = [
+     "full",
+     "parsing",
+     "printing",
+diff --git a/src/expand.rs b/src/expand.rs
+index ff86a5c..474a1d0 100644
+--- a/src/expand.rs
++++ b/src/expand.rs
+@@ -29,6 +29,7 @@ pub(crate) fn gen_function<'a, B: ToTokens + 'a>(
+         outer_attrs,
+         inner_attrs,
+         vis,
++        defaultness,
+         sig,
+         brace_token,
+         block,
+@@ -37,21 +38,9 @@ pub(crate) fn gen_function<'a, B: ToTokens + 'a>(
+     let Signature {
+         output,
+         inputs: params,
+-        unsafety,
+         asyncness,
+-        constness,
+-        abi,
+         ident,
+-        generics:
+-            syn::Generics {
+-                params: gen_params,
+-                where_clause,
+-                lt_token,
+-                gt_token,
+-            },
+-        fn_token,
+-        paren_token,
+-        variadic,
++        ..
+     } = sig;
+ 
+     let warnings = args.warnings();
+@@ -100,20 +89,13 @@ pub(crate) fn gen_function<'a, B: ToTokens + 'a>(
+         self_type,
+     );
+ 
++    // Delegate the complete signature to Syn. This retains safe/unsafe
++    // qualifiers, generics, ABI, variadics and the where clause.
+     let mut result = quote!(
+         #(#outer_attrs) *
+-        #vis #constness #asyncness #unsafety #abi #fn_token #ident
+-        #lt_token #gen_params #gt_token
++        #vis #defaultness #sig
+     );
+ 
+-    paren_token.surround(&mut result, |tokens| {
+-        params.to_tokens(tokens);
+-        variadic.to_tokens(tokens);
+-    });
+-
+-    output.to_tokens(&mut result);
+-    where_clause.to_tokens(&mut result);
+-
+     brace_token.surround(&mut result, |tokens| {
+         tokens.append_all(inner_attrs);
+         warnings.to_tokens(tokens);
+@@ -766,10 +748,11 @@ impl<'block> AsyncInfo<'block> {
+ 
+         let vis = &self.input.vis;
+         let sig = &self.input.sig;
++        let defaultness = &self.input.modifiers.defaultness;
+         let attrs = &self.input.attrs;
+         Ok(quote!(
+             #(#attrs) *
+-            #vis #sig {
++            #vis #defaultness #sig {
+                 #(#out_stmts) *
+             }
+         )
+@@ -830,11 +813,12 @@ struct ImplTraitEraser;
+ 
+ impl VisitMut for ImplTraitEraser {
+     fn visit_type_mut(&mut self, t: &mut Type) {
+-        if let Type::ImplTrait(..) = t {
+-            *t = syn::TypeInfer {
+-                underscore_token: Token![_](t.span()),
+-            }
+-            .into();
++        if let Type::ImplTrait(ty) = t {
++            let underscore_token = Token![_](ty.span());
++            *t = Type::Infer(syn::TypeInfer {
++                attrs: std::mem::take(&mut ty.attrs),
++                underscore_token,
++            });
+         } else {
+             syn::visit_mut::visit_type_mut(self, t);
+         }
+diff --git a/src/lib.rs b/src/lib.rs
+index 4a5b8b7..aac92ac 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -67,7 +67,6 @@
+     dead_code,
+     improper_ctypes,
+     non_shorthand_field_patterns,
+-    no_mangle_generic_items,
+     overflowing_literals,
+     path_statements,
+     patterns_in_fns_without_body,
+@@ -84,7 +83,7 @@ use proc_macro2::TokenStream;
+ use quote::TokenStreamExt;
+ use quote::{quote, ToTokens};
+ use syn::parse::{Parse, ParseStream};
+-use syn::token::Brace;
++use syn::token::{Brace, Default as DefaultToken};
+ use syn::{Attribute, ItemFn, Signature, Visibility};
+ 
+ mod attr;
+@@ -639,6 +638,7 @@ struct MaybeItemFn {
+     outer_attrs: Vec<Attribute>,
+     inner_attrs: Vec<Attribute>,
+     vis: Visibility,
++    defaultness: Option<DefaultToken>,
+     sig: Signature,
+     brace_token: Brace,
+     block: TokenStream,
+@@ -650,6 +650,7 @@ impl MaybeItemFn {
+             outer_attrs: &self.outer_attrs,
+             inner_attrs: &self.inner_attrs,
+             vis: &self.vis,
++            defaultness: &self.defaultness,
+             sig: &self.sig,
+             brace_token: &self.brace_token,
+             block: &self.block,
+@@ -663,6 +664,7 @@ impl Parse for MaybeItemFn {
+     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+         let outer_attrs = input.call(Attribute::parse_outer)?;
+         let vis: Visibility = input.parse()?;
++        let defaultness = input.parse()?;
+         let sig: Signature = input.parse()?;
+         let inner_attrs = input.call(Attribute::parse_inner)?;
+         let block;
+@@ -672,6 +674,7 @@ impl Parse for MaybeItemFn {
+             outer_attrs,
+             inner_attrs,
+             vis,
++            defaultness,
+             sig,
+             brace_token,
+             block,
+@@ -684,6 +687,7 @@ impl From<ItemFn> for MaybeItemFn {
+         ItemFn {
+             attrs,
+             vis,
++            modifiers,
+             sig,
+             block,
+         }: ItemFn,
+@@ -697,6 +701,7 @@ impl From<ItemFn> for MaybeItemFn {
+             outer_attrs,
+             inner_attrs,
+             vis,
++            defaultness: modifiers.defaultness,
+             sig,
+             brace_token: block.brace_token,
+             block: block_tokens,
+@@ -711,6 +716,7 @@ struct MaybeItemFnRef<'a, B: ToTokens> {
+     outer_attrs: &'a Vec<Attribute>,
+     inner_attrs: &'a Vec<Attribute>,
+     vis: &'a Visibility,
++    defaultness: &'a Option<DefaultToken>,
+     sig: &'a Signature,
+     brace_token: &'a Brace,
+     block: &'a B,
+diff --git a/tests/syn3_signature.rs b/tests/syn3_signature.rs
+new file mode 100644
+index 0000000..7892730
+--- /dev/null
++++ b/tests/syn3_signature.rs
+@@ -0,0 +1,27 @@
++use tracing::instrument;
++
++#[instrument]
++extern "C" fn safe_abi(value: u64) -> u64 {
++    value + 1
++}
++
++#[instrument]
++unsafe extern "C" fn unsafe_abi(value: u64) -> u64 {
++    value + 1
++}
++
++#[instrument]
++fn generic_iterator<T>(value: T) -> impl Iterator<Item = T>
++where
++    T: std::fmt::Debug,
++{
++    std::iter::once(value)
++}
++
++#[test]
++fn instrument_preserves_full_signature() {
++    let safe: extern "C" fn(u64) -> u64 = safe_abi;
++    let _unsafe: unsafe extern "C" fn(u64) -> u64 = unsafe_abi;
++    assert_eq!(safe(41), 42);
++    assert_eq!(generic_iterator(7).collect::<Vec<_>>(), vec![7]);
++}
