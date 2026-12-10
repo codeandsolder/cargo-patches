@@ -1700,9 +1700,9 @@ dependencies = [
 
 [[package]]
 name = "sluggrs_skylines"
-version = "0.3.7"
+version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d03471b02e8eaeaf0bd33dee49efebe7473ffd0cc1627b300512b66586cbf0b8"
+checksum = "e589cc0659ce82771cdebfb68f1d057e1402893a282907b880a7e02893f0a8bc"
 dependencies = [
  "bytemuck",
  "cosmic-text",
