@@ -1,0 +1,11 @@
+{
+  "family": "diskann",
+  "packages": [
+    {
+      "name": "diskann",
+      "version": "0.56.0",
+      "checksum": "3ead115d8a4f3917c1ae9c3db0aa4dd56251841864ef8637329969f8e5145dd3",
+      "patch": "patches/diskann.patch"
+    }
+  ]
+}
