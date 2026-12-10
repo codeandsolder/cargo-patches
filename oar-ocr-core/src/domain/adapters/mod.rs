@@ -9,6 +9,7 @@ pub mod builder_config;
 
 // Detection task adapters
 pub mod layout_detection_adapter;
+mod pp_doclayout_v4;
 pub mod seal_text_detection_adapter;
 pub mod table_cell_detection_adapter;
 pub mod text_detection_adapter;
@@ -32,7 +33,9 @@ pub mod document_rectification_adapter;
 
 // Re-export detection adapters
 pub use seal_text_detection_adapter::{SealTextDetectionAdapter, SealTextDetectionAdapterBuilder};
-pub use text_detection_adapter::{TextDetectionAdapter, TextDetectionAdapterBuilder};
+pub use text_detection_adapter::{
+    LineDetections, TextDetectionAdapter, TextDetectionAdapterBuilder,
+};
 
 // Re-export layout detection adapters
 pub use layout_detection_adapter::{

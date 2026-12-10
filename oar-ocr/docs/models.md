@@ -92,6 +92,24 @@ The [OpenThai2.0-OCR-Text v2.1 checkpoint](https://huggingface.co/iapp/OpenThai2
 | rec2.onnx | openthai2_rec2.onnx | 2,392,837 |
 | rec_dict.txt | openthai2_dict.txt | 1,783 |
 
+The [OpenThai2.2-OCR-Text-20261127 checkpoint](https://huggingface.co/iapp/OpenThai2.2-OCR-Text-20261127/tree/81237a7e44cee9588ca31bea0f0abdf0653adcb1) (runtime 2.2.1) keeps the same detector, recognizers and dictionary byte for byte and adds `judge9.onnx` (1,689,357 bytes), a ๕/๙ classifier. It is not in the model registry: `OAROCRBuilder::openthai_2_2_from_dir` reads a snapshot directory, and the CLI's `openthai22` preset downloads the linked revision from Hugging Face. The optional `dewarp/dewarp_mask.onnx` is not used.
+
+## OCRia-nano-1
+
+[OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1/tree/53d45fe6803a568deedb081550c2fdb97cc99f97) is LlamaIndex's document parsing stack for CPU: a line detector, a script router, four CTC recognizers for Latin, CJK, right-to-left and about 17 other scripts, and LayoutNet, a table and layout model that reads the recognized lines. The weights and the files beside them are under the OCRia-nano-1 Model License, which restricts commercial use. They are not in the model registry and are not mirrored. The `oar` CLI downloads the pinned revision from the publisher's Hugging Face repository. With the library, fetch the repository and pass its directory to `OAROCRBuilder::ocria_nano_from_dir` for OCR, or to `OARStructureBuilder::ocria_nano_from_dir` for OCR with layout and tables.
+
+| Files in the model directory | Role | Model bytes |
+|---|---|---:|
+| det.onnx, det.meta.json | Line detector and its threshold | 347,580 |
+| router.onnx | Script router with an upside-down vote | 159,029 |
+| rec_latin.onnx, rec_latin.charset.json | Latin recognizer (int8) | 943,530 |
+| rec_cjk.onnx, rec_cjk.charset.json | Chinese, Japanese and Korean recognizer | 5,077,778 |
+| rec_rtl.onnx, rec_rtl.charset.json, rec_rtl.meta.json | Arabic and Hebrew recognizer | 2,842,451 |
+| rec_world.onnx, rec_world.charset.json | Recognizer for the other scripts | 3,913,987 |
+| tablenet.onnx | LayoutNet: tables and layout blocks from the recognized lines | 17,182,635 |
+
+`OARStructureBuilder::ocria_nano_from_dir` adds LayoutNet on top of the OCR stack. `tablenet.bin`, the same weights for LiteParse's own runtime, is not used.
+
 ## Character Dictionaries
 
 Character dictionaries are required for text recognition. Choose the appropriate dictionary for your model:
@@ -256,6 +274,6 @@ Note: the resolver compares paths verbatim — `~` is not expanded. Pass a bare 
 - Downloads stream into a unique `$OAR_HOME/.<name>.<pid>.<n>.part` and are renamed atomically once the SHA-256 matches, so a crash mid-download won't poison the cache and concurrent processes don't clobber each other.
 - After verification a `$OAR_HOME/.<name>.sha256` sidecar records the verified hash. Future loads with a matching cache file + sidecar skip the multi-second rehash. Deleting the sidecar forces a fresh hash check.
 
-### OpenThai2.0-OCR-Markdown and Nemotron-3.5-Parse
+### OpenThai Markdown and Nemotron-3.5-Parse
 
-The VL parser accepts the explicit IDs `iapp/OpenThai2.0-OCR-Markdown` and `nvidia/Nemotron-3.5-Parse`. The default download uses the linked Hugging Face revisions. Each snapshot contains the encoder and decoder in `model.safetensors`, the tokenizer in `tokenizer.json` and the decoding defaults in `generation_config.json`. Both models use the OpenMDW-1.1 license and provide a separate MIT tokenizer attribution. [OpenThai checkpoint](https://huggingface.co/iapp/OpenThai2.0-OCR-Markdown/tree/b6d9c95c9542de44ab03744d56b841ed212035e3) · [NVIDIA checkpoint](https://huggingface.co/nvidia/Nemotron-3.5-Parse/tree/ea2e1fe486bea3e7d0d505df9bafa4ad562407a0)
+The VL parser accepts the explicit IDs `iapp/OpenThai2.2-OCR-Markdown-20261127`, `iapp/OpenThai2.0-OCR-Markdown` and `nvidia/Nemotron-3.5-Parse`. The default download uses the linked Hugging Face revisions. Each snapshot contains the encoder and decoder in `model.safetensors`, the tokenizer in `tokenizer.json` and the decoding defaults in `generation_config.json`. All three models use the OpenMDW-1.1 license and provide a separate MIT tokenizer attribution. [OpenThai 2.2 checkpoint](https://huggingface.co/iapp/OpenThai2.2-OCR-Markdown-20261127/tree/a9357989091e4d70310d6fb29de5527b9febe825) · [OpenThai 2.0 checkpoint](https://huggingface.co/iapp/OpenThai2.0-OCR-Markdown/tree/b6d9c95c9542de44ab03744d56b841ed212035e3) · [NVIDIA checkpoint](https://huggingface.co/nvidia/Nemotron-3.5-Parse/tree/ea2e1fe486bea3e7d0d505df9bafa4ad562407a0)

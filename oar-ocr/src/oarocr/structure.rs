@@ -29,6 +29,7 @@ use oar_ocr_core::domain::adapters::{
 #[cfg(feature = "formula-recognition")]
 use oar_ocr_core::domain::tasks::FormulaRecognitionConfig;
 use oar_ocr_core::domain::structure::{StructureResult, TableResult, TableType};
+pub use oar_ocr_core::domain::tasks::PageDeformation;
 use oar_ocr_core::domain::tasks::{
     LayoutDetectionConfig, TableCellDetectionConfig,
     TableClassificationConfig, TableStructureRecognitionConfig, TextDetectionConfig,
@@ -36,6 +37,7 @@ use oar_ocr_core::domain::tasks::{
 };
 #[cfg(feature = "formula-recognition")]
 use oar_ocr_core::predictors::FormulaModelKind;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -132,6 +134,8 @@ pub struct OARStructureBuilder {
     // Required models
     layout_detection_model: ModelSource,
     layout_model_name: Option<String>,
+    // Directory of an OCR preset whose lines the layout model reads (OCRia-nano-1).
+    text_layout_dir: Option<PathBuf>,
 
     // Optional document preprocessing
     document_orientation_model: Option<ModelSource>,
@@ -213,6 +217,7 @@ fn default_layout_detection_config(model_name: &str) -> LayoutDetectionConfig {
     match model_name {
         "pp-doclayoutv2" => LayoutDetectionConfig::with_pp_doclayoutv2_defaults(),
         "pp-doclayoutv3" => LayoutDetectionConfig::with_pp_doclayoutv3_defaults(),
+        "pp-doclayoutv4" => LayoutDetectionConfig::with_pp_doclayoutv4_defaults(),
         _ => LayoutDetectionConfig::with_pp_structurev3_defaults(),
     }
 }
@@ -240,6 +245,7 @@ fn layout_model_config_for(name: &str) -> oar_ocr_core::domain::adapters::Layout
         "pp_doclayout_plus_l" => LayoutModelConfig::pp_doclayout_plus_l(),
         "pp_doclayoutv2" | "pp_doclayout_v2" => LayoutModelConfig::pp_doclayoutv2(),
         "pp_doclayoutv3" | "pp_doclayout_v3" => LayoutModelConfig::pp_doclayoutv3(),
+        "pp_doclayoutv4" | "pp_doclayout_v4" => LayoutModelConfig::pp_doclayoutv4(),
         _ => {
             tracing::warn!(
                 requested = %name,
@@ -277,6 +283,7 @@ impl OARStructureBuilder {
         Self {
             layout_detection_model: layout_detection_model.into(),
             layout_model_name: None,
+            text_layout_dir: None,
             document_orientation_model: None,
             document_rectification_model: None,
             region_detection_model: None,
@@ -371,6 +378,26 @@ impl OARStructureBuilder {
             .table_structure_dict_path("table_structure_dict_ch.txt")
     }
 
+    /// Load the OCRia-nano-1 preset from the upstream file names in a local directory.
+    ///
+    /// OCR runs first, as [`OAROCRBuilder::ocria_nano_from_dir`](super::OAROCRBuilder::ocria_nano_from_dir) sets it up. LayoutNet (`tablenet.onnx`) then groups the recognized lines into layout blocks and tables, treating the page as a 150 dpi scan. Of the builder's options only [`ort_session`](Self::ort_session) applies.
+    ///
+    /// ```no_run
+    /// use oar_ocr::oarocr::OARStructureBuilder;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let structure = OARStructureBuilder::ocria_nano_from_dir("models/OCRia-nano-1").build()?;
+    /// # let _ = structure;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn ocria_nano_from_dir(dir: impl AsRef<std::path::Path>) -> Self {
+        let dir = dir.as_ref();
+        let mut builder = Self::new(dir.join("tablenet.onnx"));
+        builder.text_layout_dir = Some(dir.to_path_buf());
+        builder
+    }
+
     /// Sets the ONNX Runtime session configuration.
     ///
     /// This configuration will be applied to all models in the pipeline.
@@ -407,7 +434,7 @@ impl OARStructureBuilder {
     /// `pp_doclayout_plus_l` are equivalent. Supported presets:
     /// - `PP-DocLayout_plus-L` (default)
     /// - `PP-DocLayout-S`, `PP-DocLayout-M`, `PP-DocLayout-L`
-    /// - `PP-DocLayoutV2`, `PP-DocLayoutV3`
+    /// - `PP-DocLayoutV2`, `PP-DocLayoutV3`, `PP-DocLayoutV4`
     /// - `PP-DocBlockLayout`
     /// - `PicoDet_layout_1x`, `PicoDet_layout_1x_table`
     /// - `PicoDet-S_layout_3cls`, `PicoDet-L_layout_3cls`
@@ -820,6 +847,25 @@ impl OARStructureBuilder {
     ///
     /// This method instantiates all adapters and returns a ready-to-use structure analyzer.
     pub fn build(mut self) -> Result<OARStructure, OCRError> {
+        if let Some(dir) = &self.text_layout_dir {
+            let mut ocr = super::ocr::OAROCRBuilder::ocria_nano_from_dir(dir);
+            if let Some(config) = &self.ort_session_config {
+                ocr = ocr.ort_session(config.clone());
+            }
+            let layout_net = oar_ocr_core::models::layout_net::LayoutNetModel::new(
+                resolve_model_source(&self.layout_detection_model)?,
+                self.ort_session_config
+                    .clone()
+                    .map(OrtSessionConfig::resolve_auto),
+            )?;
+            let structure = super::text_layout::TextLayoutStructure {
+                ocr: ocr.build()?,
+                layout_net,
+            };
+            return Ok(OARStructure {
+                inner: StructureKind::TextLayout(Box::new(structure)),
+            });
+        }
         for config in [
             self.ort_session_config.as_mut(),
             #[cfg(feature = "formula-recognition")]
@@ -1509,7 +1555,9 @@ impl OARStructureBuilder {
             region_batch_size: self.region_batch_size,
         };
 
-        Ok(OARStructure { pipeline })
+        Ok(OARStructure {
+            inner: StructureKind::Detection(Box::new(DetectionStructure { pipeline })),
+        })
     }
 
     fn validate_batch_size(field: &str, size: usize) -> Result<(), OCRError> {
@@ -1531,11 +1579,147 @@ impl OARStructureBuilder {
 /// This struct represents a configured and ready-to-use document structure analyzer.
 #[derive(Debug)]
 pub struct OARStructure {
+    inner: StructureKind,
+}
+
+#[derive(Debug)]
+enum StructureKind {
+    /// Layout detection on the page image, then OCR and table models per region.
+    Detection(Box<DetectionStructure>),
+    /// OCR first, then a layout model over the recognized lines.
+    TextLayout(Box<super::text_layout::TextLayoutStructure>),
+}
+
+/// A [`StructureResult`] with the page geometry of layout models that
+/// predict it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StructureDetailedResult {
+    /// The analyzed page.
+    pub structure: StructureResult,
+    /// The page deformation predicted by the layout model (PP-DocLayoutV4's
+    /// `warp_params`); `None` for layout models without a deformation head and
+    /// for text-first layout.
+    pub page_deformation: Option<PageDeformation>,
+}
+
+impl OARStructure {
+    /// Analyzes the structure of a document image from a path.
+    ///
+    /// # Arguments
+    ///
+    /// * `image_path` - Path to the input image
+    ///
+    /// # Returns
+    ///
+    /// A `StructureResult` containing detected layout elements, tables, formulas, and text.
+    pub fn predict(&self, image_path: impl Into<PathBuf>) -> Result<StructureResult, OCRError> {
+        self.predict_detailed(image_path)
+            .map(|result| result.structure)
+    }
+
+    /// [`predict`](Self::predict), also returning the predicted page deformation.
+    pub fn predict_detailed(
+        &self,
+        image_path: impl Into<PathBuf>,
+    ) -> Result<StructureDetailedResult, OCRError> {
+        let image_path = image_path.into();
+        let image = image::open(&image_path).map_err(|e| OCRError::InvalidInput {
+            message: format!(
+                "failed to load image from '{}': {}",
+                image_path.display(),
+                e
+            ),
+        })?;
+        let mut result = self.predict_image_detailed(image.to_rgb8())?;
+        result.structure.input_path = std::sync::Arc::from(image_path.to_string_lossy().as_ref());
+        Ok(result)
+    }
+
+    /// Analyzes the structure of a single document image.
+    pub fn predict_image(&self, image: image::RgbImage) -> Result<StructureResult, OCRError> {
+        self.predict_image_detailed(image)
+            .map(|result| result.structure)
+    }
+
+    /// [`predict_image`](Self::predict_image), also returning the predicted
+    /// page deformation.
+    pub fn predict_image_detailed(
+        &self,
+        image: image::RgbImage,
+    ) -> Result<StructureDetailedResult, OCRError> {
+        match &self.inner {
+            StructureKind::Detection(structure) => structure.predict_image(image),
+            StructureKind::TextLayout(structure) => {
+                structure
+                    .predict_image(image)
+                    .map(|structure| StructureDetailedResult {
+                        structure,
+                        page_deformation: None,
+                    })
+            }
+        }
+    }
+
+    /// Analyzes multiple document page images with configured batching.
+    ///
+    /// Image-level stages are chunked according to `image_batch_size` when
+    /// configured, otherwise the layout adapter's recommended batch size is used.
+    /// OCR recognition crops are aggregated across the full input set and split
+    /// according to `region_batch_size` when configured. The OCRia-nano-1 preset
+    /// reads pages one at a time.
+    ///
+    /// Per-page errors are returned individually so that a failure on one page does
+    /// not abort the remaining pages.
+    pub fn predict_images(
+        &self,
+        images: Vec<image::RgbImage>,
+    ) -> Vec<Result<StructureResult, OCRError>> {
+        self.predict_images_detailed(images)
+            .into_iter()
+            .map(|result| result.map(|result| result.structure))
+            .collect()
+    }
+
+    /// [`predict_images`](Self::predict_images), also returning each page's
+    /// predicted deformation.
+    pub fn predict_images_detailed(
+        &self,
+        images: Vec<image::RgbImage>,
+    ) -> Vec<Result<StructureDetailedResult, OCRError>> {
+        match &self.inner {
+            StructureKind::Detection(structure) => structure.predict_images(images),
+            StructureKind::TextLayout(structure) => images
+                .into_iter()
+                .enumerate()
+                .map(|(index, image)| {
+                    let mut structure = structure.predict_image(image)?;
+                    structure.index = index;
+                    Ok(StructureDetailedResult {
+                        structure,
+                        page_deformation: None,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Layout elements, region blocks and page deformation of one page.
+type DetectedLayout = (
+    Vec<crate::domain::structure::LayoutElement>,
+    Option<Vec<crate::domain::structure::RegionBlock>>,
+    Option<PageDeformation>,
+);
+
+/// The detection-first structure pipeline.
+#[derive(Debug)]
+struct DetectionStructure {
     pipeline: StructurePipeline,
 }
 
 /// Intermediate result from preprocessing and layout detection for a single page.
-/// Produced by `OARStructure::prepare_page` and consumed by `complete_page`.
+/// Produced by `DetectionStructure::prepare_page` and consumed by `complete_page`.
 struct PreparedPage {
     current_image: std::sync::Arc<image::RgbImage>,
     orientation_angle: Option<f32>,
@@ -1544,9 +1728,10 @@ struct PreparedPage {
     layout_elements: Vec<crate::domain::structure::LayoutElement>,
     detected_region_blocks: Option<Vec<crate::domain::structure::RegionBlock>>,
     precomputed_text_regions: Option<Vec<crate::oarocr::TextRegion>>,
+    page_deformation: Option<PageDeformation>,
 }
 
-impl OARStructure {
+impl DetectionStructure {
     fn has_formula_recognition(&self) -> bool {
         #[cfg(feature = "formula-recognition")]
         {
@@ -2059,13 +2244,7 @@ impl OARStructure {
     fn detect_layout_and_regions(
         &self,
         page_image: &image::RgbImage,
-    ) -> Result<
-        (
-            Vec<crate::domain::structure::LayoutElement>,
-            Option<Vec<crate::domain::structure::RegionBlock>>,
-        ),
-        OCRError,
-    > {
+    ) -> Result<DetectedLayout, OCRError> {
         use oar_ocr_core::core::traits::task::ImageTaskInput;
         use oar_ocr_core::domain::structure::RegionBlock;
 
@@ -2074,8 +2253,9 @@ impl OARStructure {
         let layout_result = self
             .pipeline
             .layout_detection_adapter
-            .execute(input, None)?;
+            .execute_detailed(input, None)?;
         let layout_dur = t_layout.elapsed();
+        let page_deformation = layout_result.page_deformations.first().copied().flatten();
 
         let mut layout_elements = layout_result
             .elements
@@ -2116,7 +2296,7 @@ impl OARStructure {
             layout_elements.len()
         );
 
-        Ok((layout_elements, detected_region_blocks))
+        Ok((layout_elements, detected_region_blocks, page_deformation))
     }
 
     #[cfg(feature = "formula-recognition")]
@@ -2709,32 +2889,6 @@ impl OARStructure {
         Ok(text_regions)
     }
 
-    /// Analyzes the structure of a document image from a path.
-    ///
-    /// # Arguments
-    ///
-    /// * `image_path` - Path to the input image
-    ///
-    /// # Returns
-    ///
-    /// A `StructureResult` containing detected layout elements, tables, formulas, and text.
-    pub fn predict(&self, image_path: impl Into<PathBuf>) -> Result<StructureResult, OCRError> {
-        let image_path = image_path.into();
-
-        // Load the image
-        let image = image::open(&image_path).map_err(|e| OCRError::InvalidInput {
-            message: format!(
-                "failed to load image from '{}': {}",
-                image_path.display(),
-                e
-            ),
-        })?;
-
-        let mut result = self.predict_image(image.to_rgb8())?;
-        result.input_path = std::sync::Arc::from(image_path.to_string_lossy().as_ref());
-        Ok(result)
-    }
-
     /// Preprocesses a page image before layout detection. Batch callers fill the
     /// layout fields later so model inference can run across pages.
     fn preprocess_page(&self, image: image::RgbImage) -> Result<PreparedPage, OCRError> {
@@ -2759,6 +2913,7 @@ impl OARStructure {
             layout_elements: Vec::new(),
             detected_region_blocks: None,
             precomputed_text_regions: None,
+            page_deformation: None,
         })
     }
 
@@ -2766,10 +2921,11 @@ impl OARStructure {
     /// results ready for formula recognition and downstream processing.
     fn prepare_page(&self, image: image::RgbImage) -> Result<PreparedPage, OCRError> {
         let mut prepared = self.preprocess_page(image)?;
-        let (layout_elements, detected_region_blocks) =
+        let (layout_elements, detected_region_blocks, page_deformation) =
             self.detect_layout_and_regions(&prepared.current_image)?;
         prepared.layout_elements = layout_elements;
         prepared.detected_region_blocks = detected_region_blocks;
+        prepared.page_deformation = page_deformation;
         Ok(prepared)
     }
 
@@ -2790,6 +2946,7 @@ impl OARStructure {
             mut layout_elements,
             mut detected_region_blocks,
             precomputed_text_regions,
+            page_deformation: _,
         } = prepared;
 
         let mut tables = Vec::new();
@@ -3014,8 +3171,7 @@ impl OARStructure {
         Ok(result)
     }
 
-    /// Analyzes the structure of a single document image.
-    pub fn predict_image(&self, image: image::RgbImage) -> Result<StructureResult, OCRError> {
+    fn predict_image(&self, image: image::RgbImage) -> Result<StructureDetailedResult, OCRError> {
         let t_total = Instant::now();
         let prepared = self.prepare_page(image)?;
         #[cfg(feature = "formula-recognition")]
@@ -3023,12 +3179,16 @@ impl OARStructure {
             self.recognize_formulas(&prepared.current_image, &prepared.layout_elements)?;
         #[cfg(not(feature = "formula-recognition"))]
         let formulas = Vec::new();
-        let result = self.complete_page(prepared, formulas)?;
+        let page_deformation = prepared.page_deformation;
+        let structure = self.complete_page(prepared, formulas)?;
         tracing::debug!(
             "structure stage: total predict_image {:.1} ms",
             t_total.elapsed().as_secs_f64() * 1000.0
         );
-        Ok(result)
+        Ok(StructureDetailedResult {
+            structure,
+            page_deformation,
+        })
     }
 
     fn precompute_overall_ocr_across_pages(
@@ -3450,19 +3610,10 @@ impl OARStructure {
         );
     }
 
-    /// Analyzes multiple document page images with configured batching.
-    ///
-    /// Image-level stages are chunked according to `image_batch_size` when
-    /// configured, otherwise the layout adapter's recommended batch size is used.
-    /// OCR recognition crops are aggregated across the full input set and split
-    /// according to `region_batch_size` when configured.
-    ///
-    /// Per-page errors are returned individually so that a failure on one page does
-    /// not abort the remaining pages.
-    pub fn predict_images(
+    fn predict_images(
         &self,
         images: Vec<image::RgbImage>,
-    ) -> Vec<Result<StructureResult, OCRError>> {
+    ) -> Vec<Result<StructureDetailedResult, OCRError>> {
         use oar_ocr_core::core::traits::task::ImageTaskInput;
         use oar_ocr_core::domain::structure::FormulaResult;
         #[cfg(feature = "formula-recognition")]
@@ -3518,7 +3669,7 @@ impl OARStructure {
                 match self
                     .pipeline
                     .layout_detection_adapter
-                    .execute(layout_input, None)
+                    .execute_detailed(layout_input, None)
                 {
                     Ok(layout_result) => {
                         for (batch_idx, (page_idx, _)) in page_chunk.iter().enumerate() {
@@ -3530,6 +3681,11 @@ impl OARStructure {
                                     .unwrap_or_default();
                                 Self::finish_layout_elements(&mut layout_elements);
                                 prepared.layout_elements = layout_elements;
+                                prepared.page_deformation = layout_result
+                                    .page_deformations
+                                    .get(batch_idx)
+                                    .copied()
+                                    .flatten();
                             }
                         }
 
@@ -3583,9 +3739,10 @@ impl OARStructure {
                         for (page_idx, _) in page_chunk {
                             if let Ok(prepared) = &mut prepared_pages[*page_idx] {
                                 match self.detect_layout_and_regions(&prepared.current_image) {
-                                    Ok((layout_elements, region_blocks)) => {
+                                    Ok((layout_elements, region_blocks, page_deformation)) => {
                                         prepared.layout_elements = layout_elements;
                                         prepared.detected_region_blocks = region_blocks;
+                                        prepared.page_deformation = page_deformation;
                                     }
                                     Err(err) => {
                                         prepared_pages[*page_idx] = Err(err);
@@ -3691,9 +3848,14 @@ impl OARStructure {
             .zip(per_page_formulas)
             .enumerate()
             .map(|(index, (prepared, formulas))| {
-                let mut result = self.complete_page(prepared?, formulas)?;
-                result.index = index;
-                Ok(result)
+                let prepared = prepared?;
+                let page_deformation = prepared.page_deformation;
+                let mut structure = self.complete_page(prepared, formulas)?;
+                structure.index = index;
+                Ok(StructureDetailedResult {
+                    structure,
+                    page_deformation,
+                })
             })
             .collect();
         tracing::debug!(
@@ -3775,12 +3937,14 @@ mod tests {
     }
 
     #[test]
-    fn layout_presets_include_doclayout_v2_and_v3() {
+    fn layout_presets_include_doclayout_v2_to_v4() {
         for (name, expected) in [
             ("PP-DocLayoutV2", "pp-doclayoutv2"),
             ("pp_doclayout_v2", "pp-doclayoutv2"),
             ("PP-DocLayoutV3", "pp-doclayoutv3"),
             ("PP-DocLayout-V3", "pp-doclayoutv3"),
+            ("PP-DocLayoutV4", "pp-doclayoutv4"),
+            ("PP-DocLayout-V4", "pp-doclayoutv4"),
         ] {
             let config = layout_model_config_for(name);
             assert_eq!(config.model_name, expected, "{name}");
@@ -3803,6 +3967,10 @@ mod tests {
             (
                 "PP-DocLayoutV3",
                 LayoutDetectionConfig::with_pp_doclayoutv3_defaults(),
+            ),
+            (
+                "PP-DocLayoutV4",
+                LayoutDetectionConfig::with_pp_doclayoutv4_defaults(),
             ),
             (
                 "PP-DocLayout_plus-L",

@@ -160,6 +160,8 @@ use oar_ocr::oarocr::OARStructureBuilder;
 let structure = OARStructureBuilder::pp_structurev3().build()?;
 ```
 
+To use PP-DocLayoutV4 for layout, download `inference.onnx` from [`PaddlePaddle/PP-DocLayoutV4_onnx`](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx) and select its preset with `.layout_model_name("PP-DocLayoutV4")`; `LayoutDetectionConfig::with_pp_doclayoutv4_defaults()` holds the matching thresholds and merge modes. Duplicate suppression, the large-image filter and containment compare the predicted quadrilaterals, and regions come back in the reading order decoded from the model's successor and relative-order logits. Downstream stages receive each region's axis-aligned box. `OARStructure::predict_detailed()` (and `predict_image_detailed` / `predict_images_detailed`) and `LayoutDetectionPredictor::predict_detailed()` also return the page deformation the model estimates as a `PageDeformation` (roll, quadrant confidence, shear and keystone `kx`/`ky`, PaddleX's `warp_params`); models without a deformation head report `None`.
+
 Each component can also be selected explicitly to build a custom pipeline, for example with a single wired table model:
 
 ```rust
@@ -368,7 +370,7 @@ let ort_config = OrtSessionConfig::new()
 
 This functionality is available in the separate `oar-ocr-vl` crate, using [Candle](https://github.com/huggingface/candle) for native Rust inference.
 
-PaddleOCR-VL-1.5 and PaddleOCR-VL-1.6 are drop-in replacements via `PaddleOcrVl::from_dir`. Both add **text spotting** and **seal recognition** to the original model's task set.
+PaddleOCR-VL-1.5, PaddleOCR-VL-1.6 and PaddleOCR-VL-1.8 are drop-in replacements via `PaddleOcrVl::from_dir`. All three add **text spotting** and **seal recognition** to the original model's task set. PaddleOCR-VL-1.8 keeps the 1.5/1.6 recognition architecture with new weights; its page pipeline pairs it with PP-DocLayoutV4.
 
 Chart-region recognition in `DocParser` is opt-in through `PaddleOcrVl::with_chart_recognition(true)`. See the [PaddleOCR-VL guide](../oar-ocr-vl/README.md#paddleocr-vl) for region processing and standalone tasks.
 
@@ -390,14 +392,19 @@ oar-ocr-vl = { version = "0.11", features = ["cuda"] }
 
 On macOS, use the `metal` feature instead.
 
-Layout-first parsing with `DocParser` uses `PpDocLayout`, a native Candle port of PP-DocLayoutV2/V3, so no extra dependency is required — only the checkpoint. `PpDocLayout::from_dir` reads `config.json` and `model.safetensors`, which are published in the `_safetensors` repositories:
+Layout-first parsing with `DocParser` uses `PpDocLayout`, a native Candle port of PP-DocLayoutV2/V3, or `PpDocLayoutV4`, its PP-DocLayoutV4 counterpart, so no extra dependency is required — only the checkpoint. `from_dir` reads `config.json` and `model.safetensors`, which are published in the `_safetensors` repositories:
 
 ```bash
 git lfs install
 git clone https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_safetensors
 # or the V2 checkpoint, which predicts reading order with a pointer network
 git clone https://huggingface.co/PaddlePaddle/PP-DocLayoutV2_safetensors
+# or the V4 checkpoint used by PaddleOCR-VL-1.8: quadrilateral regions,
+# D²RO reading order and page-deformation prediction
+git clone https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_safetensors
 ```
+
+PP-DocLayoutV4 crops each region by its quadrilateral outside `LayoutShapeMode::Rect`. Its predicted page deformation is unused by default; `DocParserOptions::with_layout_deform(LayoutDeformOptions::default().with_enabled(true))` rectifies region crops of rotated, sheared or photographed pages, as PaddleOCR-VL-1.8's `use_layout_deform` does.
 
 The unsuffixed `PaddlePaddle/PP-DocLayoutV3` repository ships Paddle inference weights instead and cannot be loaded here. To source layout from somewhere else, implement `oar_ocr_vl::LayoutSource` and pass it to `DocParser::parse`.
 
@@ -416,10 +423,14 @@ git clone https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.5
 # PaddleOCR-VL-1.6
 git clone https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6
 
+# PaddleOCR-VL-1.8
+git clone https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8
+
 # Or using hf
 hf download PaddlePaddle/PaddleOCR-VL --local-dir PaddleOCR-VL
 hf download PaddlePaddle/PaddleOCR-VL-1.5 --local-dir PaddleOCR-VL-1.5
 hf download PaddlePaddle/PaddleOCR-VL-1.6 --local-dir PaddleOCR-VL-1.6
+hf download PaddlePaddle/PaddleOCR-VL-1.8 --local-dir PaddleOCR-VL-1.8
 ```
 
 ### Basic Usage
@@ -447,7 +458,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-PaddleOCR-VL-1.5 and PaddleOCR-VL-1.6 use the same API:
+PaddleOCR-VL-1.5, PaddleOCR-VL-1.6 and PaddleOCR-VL-1.8 use the same API:
 
 ```rust,no_run
 use oar_ocr_vl::utils::image::load_image;
@@ -946,7 +957,7 @@ cargo run -p oar-ocr-vl --features cuda \
 
 ## DocParser
 
-`DocParser` combines any `LayoutSource` with a `RecognitionBackend` for layout-first document parsing. `PpDocLayout` supplies native Candle layout detection, and `LayoutPageParser` exposes the composition through `PageParser`. Backend reading-order predictions can reorder detected regions before crop recognition; OXR uses this path by default.
+`DocParser` combines any `LayoutSource` with a `RecognitionBackend` for layout-first document parsing. `PpDocLayout` (PP-DocLayoutV2/V3) and `PpDocLayoutV4` supply native Candle layout detection, and `LayoutPageParser` exposes the composition through `PageParser`. Backend reading-order predictions can reorder detected regions before crop recognition; OXR uses this path by default.
 
 Settings resolve from the backend's `DocParserProfile`, then an explicitly supplied `DocParserConfig`, then `DocParserOptions`. Per-call options override parser options. Custom backends use the default profile; use `with_options` for individual overrides.
 
@@ -959,7 +970,7 @@ Use `parser.render_markdown(&result)` for the selected profile's formatting. See
 ```rust
 use oar_ocr_vl::utils::image::load_image;
 use oar_ocr_vl::utils::parse_device;
-use oar_ocr_vl::{DocParser, GlmOcr, PaddleOcrVl, PpDocLayout};
+use oar_ocr_vl::{DocParser, GlmOcr, PaddleOcrVl, PpDocLayout, PpDocLayoutV4};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let device = parse_device("cpu")?;
@@ -990,7 +1001,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = parser.parse(&layout, image.clone())?;
     println!("{}", result.to_markdown());
 
-    // Option 4: Using GLM-OCR with external layout
+    // Option 4: Using PaddleOCR-VL-1.8 with PP-DocLayoutV4
+    let layout_v4 =
+        PpDocLayoutV4::from_dir("PaddlePaddle/PP-DocLayoutV4_safetensors", device.clone())?;
+    let paddleocr_vl_18 =
+        PaddleOcrVl::from_dir("PaddlePaddle/PaddleOCR-VL-1.8", device.clone())?;
+    let parser = DocParser::new(&paddleocr_vl_18);
+    let result = parser.parse(&layout_v4, image.clone())?;
+    println!("{}", result.to_markdown());
+
+    // Option 5: Using GLM-OCR with external layout
     let glmocr = GlmOcr::from_dir("zai-org/GLM-OCR", device)?;
     let parser = DocParser::new(&glmocr);
     let result = parser.parse(&layout, image)?;
@@ -1024,6 +1044,16 @@ cargo run -p oar-ocr-vl --features cuda --example doc_parser -- \
     --model-name paddleocr-vl-1.6 \
     --model-dir PaddlePaddle/PaddleOCR-VL-1.6 \
     --layout-dir PaddlePaddle/PP-DocLayoutV3_safetensors \
+    --device cuda \
+    document.jpg
+
+# Using PaddleOCR-VL-1.8 with PP-DocLayoutV4, rectifying crops with the
+# predicted page deformation
+cargo run -p oar-ocr-vl --features cuda --example doc_parser -- \
+    --model-name paddleocr-vl-1.8 \
+    --model-dir PaddlePaddle/PaddleOCR-VL-1.8 \
+    --layout-dir PaddlePaddle/PP-DocLayoutV4_safetensors \
+    --use-layout-deform \
     --device cuda \
     document.jpg
 
@@ -1130,13 +1160,210 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Use `predict` for ordinary `OAROCRResult` pages. Use `predict_with_rows` to get the row IDs needed to join neighboring cells with spaces and distinct rows with newlines. With automatic model downloads enabled, use `OAROCRBuilder::openthai()` to resolve the registered filenames. [Model files](models.md#openthai-text)
 
+`OAROCRBuilder::openthai_2_2_from_dir` loads a snapshot of OpenThai2.2-OCR-Text-20261127 and follows runtime 2.2.1. It keeps a lone Latin letter at line height, such as a timetable day code, writes a decimal point in an amount whose last comma has exactly two digits after it, and checks every ๕ in a kept line with `judge9.onnx`. That classifier reads the long-tailed ๙ of typewriters and old letterpress as ๙. The same steps are available on any builder as `text_postprocessing(TextPostprocessing::ThaiPrinted2_2)` and `thai_nine_classifier(model)`. The runtime's optional phone-photo dewarping is not included. On the command line, `oar ocr --preset openthai22` downloads the pinned snapshot from Hugging Face unless `--model-dir` is given.
+
+## OCRia-nano-1
+
+The OCRia-nano-1 preset reads pages in Latin, CJK, right-to-left and about 17 other scripts on CPU. It detects lines, turns sideways and upside-down pages, cuts boxes at column gutters, and routes each line to one of four recognizers. Lines come back in the detector's order, top to bottom in 8-pixel bands. Download the [model files](models.md#ocria-nano-1) first; their license restricts commercial use.
+
+```rust
+use oar_ocr::{oarocr::OAROCRBuilder, utils::load_image};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let reader = OAROCRBuilder::ocria_nano_from_dir("checkpoints/OCRia-nano-1").build()?;
+    let page = reader.predict(vec![load_image("page.png")?])?.remove(0);
+    println!("{}", page.concatenated_text("\n"));
+    Ok(())
+}
+```
+
+The preset is a set of ordinary builder options, so a stage can be turned off: `split_column_gutters(false)`, `read_faint_tokens(false)`, or `page_orientation(PageOrientation::Standard)` for pages known to be upright. Recognition runs 32 lines per batch, each batch padded to its widest line. A line's reading depends on that padded width, so another `region_batch_size` can change some readings. The models are built for CPU, and the Latin recognizer is int8. The preset also runs on CUDA, where 2% of the lines on 62 test pages read differently from CPU.
+
+`OARStructureBuilder::ocria_nano_from_dir` runs the same OCR and then LayoutNet, which groups the recognized lines into headings, paragraphs, lists, captions, page headers and footers, and tables with header rows and spanning cells. The result is an ordinary `StructureResult`.
+
+```rust
+use oar_ocr::oarocr::OARStructureBuilder;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let structure = OARStructureBuilder::ocria_nano_from_dir("checkpoints/OCRia-nano-1").build()?;
+    let page = structure.predict("page.png")?;
+    println!("{}", page.to_markdown());
+    Ok(())
+}
+```
+
+LayoutNet does not read the OCR lines directly. As in LiteParse, which this model ships with, the lines are first projected onto the page grid: neighbours on a line are joined, lines are grouped into blocks and XY-cut regions, and each item records the alignment signals the model was trained with. LayoutNet measures the page in points, so a page image is taken to be a 150 dpi scan, as LiteParse takes images without resolution metadata. LiteParse also re-renders image inputs at 250 dpi before OCR; OAR reads the image as given, so the two can recognize different lines on the same page. On a page read sideways or upside down, OAR also turns the page image and its ruling lines upright for LayoutNet, where LiteParse leaves them as scanned; boxes are still reported in the image as given.
+
+## OCRia-1
+
+[OCRia-1](https://huggingface.co/llamaindex/OCRia-1) is the 4B vision-language model of the OCRia family: it reads a page image and writes Markdown with HTML tables, charts as data tables, LaTeX formulas and Mermaid diagrams. The explicit ID `llamaindex/OCRia-1` selects it through `AnyPageParser` and `oar parse --model llamaindex/OCRia-1`; a GPU is recommended.
+
+```rust
+use candle_core::Device;
+use oar_ocr_vl::utils::image::load_image;
+use oar_ocr_vl::{Ocria, OcriaParseOptions, PageParser};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = Ocria::from_dir("llamaindex/OCRia-1", Device::new_cuda(0)?)?;
+    let page = model.parse_page(&load_image("document.png")?, &OcriaParseOptions::default())?;
+    println!("{}", page.markdown.unwrap_or_default());
+    Ok(())
+}
+```
+
+Pages above 4.1 megapixels are downscaled to that budget, and `OcriaParseOptions::with_max_pixels` changes it. The weights are under the OCRia-1 Model and Code License, which restricts commercial use. See the [crate guide](../oar-ocr-vl/README.md#ocria-1) for the protocol and the license terms.
+
+## LightOnOCR-3
+
+[LightOnOCR-3](https://huggingface.co/lightonai/LightOnOCR-3-4B) transcribes whole pages to Markdown, or with the `grounding` prompt labels every block with a box, describes images and extracts chart data as HTML tables. Select a checkpoint with its explicit ID, `lightonai/LightOnOCR-3-0.8B`, `lightonai/LightOnOCR-3-1B` or `lightonai/LightOnOCR-3-4B`, through `AnyPageParser` and `oar parse --model`, which transcribe; grounding is a parse option.
+
+```rust
+use candle_core::Device;
+use oar_ocr_vl::lighton_ocr::{LightOnOcr3Mode, LightOnOcr3ParseOptions, LightOnOcr3Variant};
+use oar_ocr_vl::utils::image::load_image;
+use oar_ocr_vl::{LightOnOcr3, PageParser};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = LightOnOcr3::from_dir(
+        "lightonai/LightOnOCR-3-4B",
+        LightOnOcr3Variant::V4B,
+        Device::new_cuda(0)?,
+    )?;
+    let options = LightOnOcr3ParseOptions::default().with_mode(LightOnOcr3Mode::Grounding);
+    let page = model.parse_page(&load_image("page.png")?, &options)?;
+    for block in &page.blocks {
+        println!("{} {:?} {}", block.block_type, block.bbox, block.content.as_deref().unwrap_or(""));
+    }
+    Ok(())
+}
+```
+
+Pages are scaled down to the variant's training size (2048 pixels on the longest edge, 1540 for the 1B) before generation, and block boxes are normalized to `[0, 1]`. See the [crate guide](../oar-ocr-vl/README.md#lightonocr-3) for the decoding and post-processing details.
+
+## Infinity-Parser2-Flash
+
+[Infinity-Parser2-Flash](https://huggingface.co/infly/Infinity-Parser2-Flash) parses whole pages into layout elements in reading order, each with a category, a box and its text (Markdown, HTML tables, LaTeX formulas), and renders them to Markdown without headers and footers. Select it with the explicit ID `infly/Infinity-Parser2-Flash` through `AnyPageParser` and `oar parse --model`; the official doc2md prompt, which writes Markdown directly, is a parse option.
+
+```rust
+use candle_core::Device;
+use oar_ocr_vl::infinity_parser2::{InfinityParser2ParseOptions, InfinityParser2Task};
+use oar_ocr_vl::utils::image::load_image;
+use oar_ocr_vl::{InfinityParser2, PageParser};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = InfinityParser2::from_dir("infly/Infinity-Parser2-Flash", Device::new_cuda(0)?)?;
+    let page = model.parse_page(&load_image("page.png")?, &InfinityParser2ParseOptions::default())?;
+    for block in &page.blocks {
+        println!("{} {:?} {}", block.block_type, block.bbox, block.content.as_deref().unwrap_or(""));
+    }
+    let options = InfinityParser2ParseOptions::default().with_task(InfinityParser2Task::Doc2Md);
+    println!("{}", model.parse_page(&load_image("page.png")?, &options)?.markdown.unwrap_or_default());
+    Ok(())
+}
+```
+
+Pages keep about their own size (32-pixel multiples, at most 16.7 megapixels), and block boxes are normalized to `[0, 1]`. See the [crate guide](../oar-ocr-vl/README.md#infinity-parser2-flash) for the decoding and post-processing details.
+
+## Typhoon OCR V2
+
+[Typhoon OCR V2](https://huggingface.co/typhoon-ai/typhoon-ocr2-2b) parses Thai and English pages into layout elements in reading order, each with a category, a box and its text, and renders them to Markdown without headers and footers. Select `typhoon-ai/typhoon-ocr2-0.8b` or `typhoon-ai/typhoon-ocr2-2b` with its explicit ID through `AnyPageParser` and `oar parse --model`. The 2B model also extracts key information as JSON and answers questions about a page.
+
+```rust
+use candle_core::Device;
+use oar_ocr_vl::typhoon_ocr::{TyphoonOcr2ParseOptions, TyphoonOcr2Task};
+use oar_ocr_vl::utils::image::load_image;
+use oar_ocr_vl::{PageParser, TyphoonOcr2};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = TyphoonOcr2::from_dir("typhoon-ai/typhoon-ocr2-2b", Device::new_cuda(0)?)?;
+    let image = load_image("receipt.png")?;
+    let page = model.parse_page(&image, &TyphoonOcr2ParseOptions::default())?;
+    for block in &page.blocks {
+        println!("{} {:?} {}", block.block_type, block.bbox, block.content.as_deref().unwrap_or(""));
+    }
+    let options = TyphoonOcr2ParseOptions::default().with_task(TyphoonOcr2Task::ExtractAll);
+    println!("{}", model.parse_page(&image, &options)?.markdown.unwrap_or_default());
+    Ok(())
+}
+```
+
+Pages whose long side is under 1,600 pixels are enlarged to it first, as the model card requires, and pages are read at up to 16.7 megapixels; block boxes are normalized to `[0, 1]`. The weights are Apache-2.0 and also subject to the [OpenTyphoon Terms and Conditions](https://opentyphoon.ai/tac). See the [crate guide](../oar-ocr-vl/README.md#typhoon-ocr-v2) for the decoding and post-processing details.
+
+## Chandra OCR 2
+
+[Chandra OCR 2](https://huggingface.co/datalab-to/chandra-ocr-2) writes whole pages as HTML layout blocks, each with a label and a box, holding paragraphs, tables, math, forms, image descriptions and chart data, and renders them to Markdown without page headers and footers. Select it with the explicit ID `datalab-to/chandra-ocr-2` through `AnyPageParser` and `oar parse --model`.
+
+Its weights are under a modified OpenRAIL-M license: free for research, personal use, and organizations under $2M in revenue or funding, not for competitors of Datalab, and its use restrictions, share-alike and attribution terms also cover the output. The license file is downloaded with the weights; broader licenses are offered at https://www.datalab.to/pricing.
+
+```rust
+use candle_core::Device;
+use oar_ocr_vl::chandra_ocr::ChandraOcr2ParseOptions;
+use oar_ocr_vl::utils::image::load_image;
+use oar_ocr_vl::{ChandraOcr2, PageParser};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = ChandraOcr2::from_dir("datalab-to/chandra-ocr-2", Device::new_cuda(0)?)?;
+    let page = model.parse_page(&load_image("page.png")?, &ChandraOcr2ParseOptions::default())?;
+    for block in &page.blocks {
+        println!("{} {:?}", block.block_type, block.bbox);
+    }
+    println!("{}", page.markdown.unwrap_or_default());
+    Ok(())
+}
+```
+
+Pages whose short side is under 1,536 pixels are enlarged to it first, as the package does for image files, and every page is fitted to at most 3072×2048 pixels; block boxes are normalized to `[0, 1]`. See the [crate guide](../oar-ocr-vl/README.md#chandra-ocr-2) for the decoding and post-processing details.
+
+## VenusOCR 2.0
+
+[VenusOCR 2.0](https://huggingface.co/flow3rdown/VenusOCR) is a 1B region recognizer for text, LaTeX formulas and OTSL tables. The explicit ID `flow3rdown/VenusOCR` selects it through `AnyPageParser` and `oar parse --model flow3rdown/VenusOCR`, which pair it with PP-DocLayoutV3 like the VenusOCR SDK: text, formula and table regions are recognized, tables are converted to HTML, and charts and seals stay images.
+
+```rust
+use candle_core::Device;
+use oar_ocr_vl::utils::image::load_image;
+use oar_ocr_vl::{VenusOcr, VenusOcrTask};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `from_dir_with_ptp2` also loads the `ptp2/` draft for lossless speculative decoding.
+    let model = VenusOcr::from_dir_with_ptp2("flow3rdown/VenusOCR", Device::new_cuda(0)?)?;
+    let latex = model
+        .generate(&[load_image("formula.png")?], &[VenusOcrTask::Formula], 2048)?
+        .remove(0)?;
+    println!("{latex}");
+    Ok(())
+}
+```
+
+`AnyPageParser` loads the model without the draft, and auto-download fetches only the files it reads. See the [crate guide](../oar-ocr-vl/README.md#venusocr-20) for the decoding details.
+
 ## OpenThai Markdown and Nemotron Parse
 
 Run single-pass document parsing with the checkpoint's repository ID. Each result contains the generated token stream, ordered blocks with content-normalized boxes, rendered Markdown and table conversion diagnostics. Native tables render as HTML so merged cells retain their row and column spans.
 
 ```bash
+oar parse --model iapp/OpenThai2.2-OCR-Markdown-20261127 page.png
 oar parse --model iapp/OpenThai2.0-OCR-Markdown --model-dir checkpoints/openthai page.png
 oar parse --model nvidia/Nemotron-3.5-Parse --model-dir checkpoints/nemotron page.png
 ```
 
-Use `--source huggingface` with a model ID to resolve a snapshot. Both checkpoints use f32 on every device, including CUDA, and produce layout and content in a single decoding pass.
+Use `--source huggingface` with a model ID to resolve a snapshot. The checkpoints use f32 on every device, including CUDA, and produce layout and content in a single decoding pass.
+
+OpenThai2.2-OCR-Markdown-20261127 has new weights; its prompt, tokenizer and image processing match 2.0. Its ID also applies the Markdown conventions of the OpenThai 2.2 package, which library callers select with `NemotronParse::with_output(NemotronParseOutput::OpenThai)`. A blank page returns empty without running the model. Page headers and footers stay out of the Markdown but remain blocks, and a Formula block becomes one `$$...$$` display formula. Sara am is written as one character, and `rowspan="1"` and `colspan="1"` are dropped. The package's optional turning and dewarping of phone photos are not included.
+
+Nemotron-3.5-Parse can load its DFlash2 draft from the `dflash2/` subdirectory for speculative decoding. The target verifies every proposal, so the output matches ordinary greedy decoding:
+
+```rust,no_run
+use oar_ocr_vl::nemotron_parse::NemotronParse;
+use oar_ocr_vl::utils::parse_device;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let model = NemotronParse::from_dir_with_dflash(
+        "nvidia/Nemotron-3.5-Parse",
+        parse_device("cuda:0")?,
+    )?;
+    assert!(model.dflash_enabled());
+    Ok(())
+}
+```
+
+`NemotronParse::from_dirs(model_dir, dflash_dir, device)` takes the draft from another directory. Snapshots resolved with `--source huggingface` contain only the files ordinary decoding needs, so download `dflash2/` separately to use the draft.

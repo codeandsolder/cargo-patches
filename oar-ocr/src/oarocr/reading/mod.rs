@@ -1,22 +1,28 @@
 //! Page-level OCR stages that use recognition evidence for orientation, rereads, and reading order.
 mod geometry;
+mod lines;
 mod marks;
 pub(super) mod options;
 mod order;
 mod pool;
 mod recognition;
+pub(super) mod scripts;
 use super::{
     CropStrategy, CtcDecoding, DbGeometry, OAROCR, PageOrientation, ReadingOrder,
     RecognitionPreprocessing, SecondaryRouting, TextPostprocessing,
 };
-use crate::oarocr::{TextRegion, processors::thai as text};
+use crate::oarocr::{TextRegion, processors::scripts::is_junk, processors::thai as text};
 use geometry::{Quad, Transform};
 use image::{RgbImage, imageops};
+use oar_ocr_core::models::classification::ThaiNineModel;
 use oar_ocr_core::{
     core::OCRError,
     processors::{BoundingBox, CtcFrame, Point as BoxPoint},
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+/// Label of a region read from a faint short-token candidate.
+pub(in crate::oarocr) const FAINT_LABEL: &str = "faint";
+
 fn box_from_pixels(points: [[f64; 2]; 4]) -> BoundingBox {
     BoundingBox::new(
         points
@@ -43,6 +49,8 @@ struct Reading {
     confidence: f64,
     frames: Option<Vec<CtcFrame>>,
     orientation: Option<f32>,
+    /// Read from a region the detector scored under its threshold.
+    faint: bool,
 }
 pub(super) struct PageRead {
     polygons: Vec<BoundingBox>,
@@ -134,6 +142,7 @@ impl OAROCR {
         &self,
         original: &Arc<RgbImage>,
         initial: Vec<BoundingBox>,
+        mut faint: Vec<BoundingBox>,
     ) -> Result<(Vec<TextRegion>, Vec<usize>, u16), OCRError> {
         let mut img = original.clone();
         let (width, height) = img.dimensions();
@@ -155,6 +164,22 @@ impl OAROCR {
                 img = Arc::new(imageops::rotate270(img.as_ref()));
             }
             boxes = self.detect_text_boxes(&img)?;
+            // Faint candidates belong to the image they were detected in.
+            faint.clear();
+        }
+        if self.stages.page_orientation == PageOrientation::LineShapes
+            && lines::looks_sideways(&quads(&boxes))
+        {
+            let turned = Arc::new(imageops::rotate270(img.as_ref()));
+            let turned_boxes = self.detect_text_boxes(&turned)?;
+            if lines::long_lines(&quads(&turned_boxes)) > 2 * lines::long_lines(&quads(&boxes)) + 5
+            {
+                forward = Transform::new(0., 1., 0., -1., 0., (width - 1) as f64, 0., 0., 1.);
+                img = turned;
+                boxes = turned_boxes;
+                faint.clear();
+                rotation = 270;
+            }
         }
         let skew = geometry::skew(&quads(&boxes));
         if self
@@ -166,8 +191,30 @@ impl OAROCR {
             img = Arc::new(upright);
             forward = m * forward;
             boxes = self.detect_text_boxes(&img)?;
+            faint.clear();
         }
-        let mut page = self.read_page(&img, boxes)?;
+        if self.stages.split_column_gutters {
+            boxes = lines::split_gutters(&img, &quads(&boxes))
+                .iter()
+                .map(as_bbox)
+                .collect();
+        }
+        let mut page = if let Some(scripts) = &self.pipeline.scripts {
+            let (mut page, upside_down) = self.read_script_page(scripts, &img, boxes, faint)?;
+            if upside_down {
+                // Corners run in reading order, so an upside-down line starts at its bottom-right.
+                for (polygon, q) in page.polygons.iter_mut().zip(&mut page.boxes) {
+                    if polygon.points.len() == 4 {
+                        polygon.points.rotate_left(2);
+                    }
+                    q.rotate_left(2);
+                }
+                rotation = (rotation + 180) % 360;
+            }
+            page
+        } else {
+            self.read_page(&img, boxes)?
+        };
         if vote && rotation == 0 && self.upside_down(&img, &page)? {
             forward = Transform::new(
                 -1.,
@@ -196,13 +243,33 @@ impl OAROCR {
         mut page: PageRead,
         back: &Transform,
     ) -> Result<(Vec<TextRegion>, Vec<usize>), OCRError> {
-        let thai = self.stages.text_postprocessing == TextPostprocessing::ThaiPrinted;
+        let rules = self.stages.text_postprocessing;
+        let thai = matches!(
+            rules,
+            TextPostprocessing::ThaiPrinted | TextPostprocessing::ThaiPrinted2_2
+        );
+        let v2_2 = rules == TextPostprocessing::ThaiPrinted2_2;
         let frag = if self.stages.reattach_marks || thai {
             self.attach_marks(img, &mut page.boxes, &mut page.reads)?
         } else {
             vec![false; page.boxes.len()]
         };
+        let nines = if thai {
+            self.nine_pass(img, &page, &frag)?
+        } else {
+            HashMap::new()
+        };
+        let clean = |raw: &str| {
+            let value = text::canonical(raw);
+            if v2_2 {
+                text::decimal_commas(&value)
+            } else {
+                value
+            }
+        };
         let normal = geometry::line_height(&page.boxes);
+        // Script-routed pages drop detector false positives instead of returning them empty.
+        let drop_junk = self.pipeline.scripts.is_some();
         let mut regions = Vec::new();
         let mut row_ids = Vec::new();
         for (row, ids) in page.rows.into_iter().enumerate() {
@@ -211,8 +278,8 @@ impl OAROCR {
                     continue;
                 }
                 let (r, q) = (&page.reads[i], &page.boxes[i]);
-                let value = if thai {
-                    text::canonical(&r.text)
+                let mut value = if thai {
+                    clean(&r.text)
                 } else if r.confidence < f64::from(self.rec_score_threshold) {
                     String::new()
                 } else {
@@ -224,9 +291,19 @@ impl OAROCR {
                         r.confidence,
                         self.rec_score_threshold,
                         Some((q[0] - q[3]).norm() / normal),
+                        v2_2,
                     )
                     .is_some()
                 {
+                    continue;
+                }
+                if let Some(raw) = nines.get(&i) {
+                    let read_again = clean(raw);
+                    if text::only_nines(&value, &read_again) {
+                        value = read_again;
+                    }
+                }
+                if drop_junk && (value.trim().is_empty() || is_junk(&value, r.confidence as f32)) {
                     continue;
                 }
                 let polygon = &page.polygons[i];
@@ -265,7 +342,7 @@ impl OAROCR {
                 }
                 regions.push(region);
                 row_ids.push(match self.stages.reading_order {
-                    ReadingOrder::Standard => row_ids.len(),
+                    ReadingOrder::Standard | ReadingOrder::Detector => row_ids.len(),
                     ReadingOrder::TextColumns => row,
                 });
             }
@@ -273,6 +350,81 @@ impl OAROCR {
         Ok((regions, row_ids))
     }
 }
+
+impl OAROCR {
+    /// The raw readings of lines in which the ๕/๙ classifier takes some ๕ for ๙, with those characters changed.
+    ///
+    /// Only kept horizontal lines whose frames spell their text are checked, each ๕ in a window of the line cut as
+    /// it was read.
+    fn nine_pass(
+        &self,
+        img: &RgbImage,
+        page: &PageRead,
+        frag: &[bool],
+    ) -> Result<HashMap<usize, String>, OCRError> {
+        // The script router may read a page turned without recording it per line.
+        let Some(model) = self
+            .pipeline
+            .thai_nine
+            .as_ref()
+            .filter(|_| self.pipeline.scripts.is_none())
+        else {
+            return Ok(HashMap::new());
+        };
+        let (mut at, mut windows) = (Vec::new(), Vec::new());
+        for (i, read) in page.reads.iter().enumerate() {
+            let Some(frames) = read.frames.as_deref() else {
+                continue;
+            };
+            if frag[i]
+                || !read.text.contains('๕')
+                || frames.is_empty()
+                || frames.iter().map(|f| f.ch).ne(read.text.chars())
+            {
+                continue;
+            }
+            // The frames index the crop as it was recognized: cut by the crop strategy and turned by the line
+            // orientation classifier. A vertical run is read turned another way, so its frames do not index it.
+            let Some(line) = oriented(self.crop_line(img, &page.boxes[i])?, read.orientation)
+            else {
+                continue;
+            };
+            if f64::from(line.height()) >= 1.5 * f64::from(line.width()) {
+                continue;
+            }
+            for (k, frame) in frames.iter().enumerate().filter(|(_, f)| f.ch == '๕') {
+                if let Some(window) = ThaiNineModel::window(&line, frame.left, frame.right) {
+                    at.push((i, k));
+                    windows.push(window);
+                }
+            }
+        }
+        let mut lines: HashMap<usize, Vec<char>> = HashMap::new();
+        for ((i, k), p) in at.into_iter().zip(model.probabilities(&windows)?) {
+            if f64::from(p) >= NINE_THRESHOLD {
+                lines
+                    .entry(i)
+                    .or_insert_with(|| page.reads[i].text.chars().collect())[k] = '๙';
+            }
+        }
+        Ok(lines
+            .into_iter()
+            .map(|(i, chars)| (i, chars.into_iter().collect()))
+            .collect())
+    }
+}
+
+/// The line crop turned as the line orientation classifier recorded, or `None` for a turn it cannot reproduce.
+fn oriented(line: RgbImage, orientation: Option<f32>) -> Option<RgbImage> {
+    match orientation {
+        None | Some(0.) => Some(line),
+        Some(180.) => Some(imageops::rotate180(&line)),
+        Some(_) => None,
+    }
+}
+
+/// OpenThai 2.2's `judge9.threshold`.
+const NINE_THRESHOLD: f64 = 0.95;
 
 fn map_polygon(bbox: &BoundingBox, back: &Transform) -> BoundingBox {
     if *back == Transform::identity() {
@@ -298,6 +450,9 @@ impl Reading {
             region.confidence = Some(self.confidence as f32);
             region.rec_poly = Some(bbox);
             region.orientation_angle = self.orientation;
+            if self.faint {
+                region.label = Some(FAINT_LABEL.into());
+            }
         }
         region
     }
@@ -306,6 +461,21 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nine_windows_follow_the_recorded_line_turn() {
+        let line = RgbImage::from_fn(4, 1, |x, _| image::Rgb([x as u8; 3]));
+        let column = |img: &RgbImage| img[(0, 0)][0];
+        assert_eq!(oriented(line.clone(), None).map(|l| column(&l)), Some(0));
+        assert_eq!(
+            oriented(line.clone(), Some(0.)).map(|l| column(&l)),
+            Some(0)
+        );
+        assert_eq!(
+            oriented(line.clone(), Some(180.)).map(|l| column(&l)),
+            Some(3)
+        );
+        assert!(oriented(line, Some(90.)).is_none());
+    }
     #[test]
     fn detections_without_a_recognition_result_are_kept_without_text() {
         let bbox = BoundingBox::from_coords(0., 10., 10., 15.);

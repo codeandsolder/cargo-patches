@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "oar-ocr"
-version = "0.11.0"
+version = "0.11.2"
 authors = ["Wang Xin <xinwang614@gmail.com>"]
 build = false
 autolib = false
@@ -52,7 +52,7 @@ default = [
 directml = ["oar-ocr-core/directml"]
 download-binaries = ["oar-ocr-core/download-binaries"]
 formula-recognition = ["oar-ocr-core/formula-recognition"]
-indra = ["dep:zip", "dep:unicode-bidi"]
+indra = ["dep:zip"]
 image-formats = ["image/default-formats", "oar-ocr-core/image-formats"]
 openvino = ["oar-ocr-core/openvino"]
 simd = ["oar-ocr-core/simd"]
@@ -140,11 +140,11 @@ features = ["rayon"]
 version = "0.35"
 
 [dependencies.oar-ocr-core]
-version = "0.11.0"
+version = "0.11.2"
 default-features = false
 
 [dependencies.oar-ocr-derive]
-version = "0.11.0"
+version = "0.11.2"
 default-features = false
 
 [dependencies.ort]
@@ -173,7 +173,6 @@ version = "0.1"
 
 [dependencies.unicode-bidi]
 version = "0.3.18"
-optional = true
 
 [dependencies.unicode-normalization]
 version = "0.1.25"

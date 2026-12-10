@@ -3,14 +3,14 @@
   "packages": [
     {
       "name": "oar-ocr",
-      "version": "0.11.0",
-      "checksum": "bd048ac32b74560ee29ad643c7b7b4a62bdc8a8fe7fd360c2117edd680863866",
+      "version": "0.11.2",
+      "checksum": "d552ac4e3dee384f5f0bcb10aac6f1792f02f412a2266373162b65974709642e",
       "patch": "patches/oar-ocr.patch"
     },
     {
       "name": "oar-ocr-core",
-      "version": "0.11.0",
-      "checksum": "e0744c4a4795f98a00b7eda9022061bf3876d3a972a9d1a3cfbb5b8f64903a14",
+      "version": "0.11.2",
+      "checksum": "8105d95a9c469687200d438df4393c2a651730fae32f8bcbc1a48a8f91b2112f",
       "patch": "patches/oar-ocr-core.patch"
     },
     {

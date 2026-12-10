@@ -64,7 +64,9 @@ pub use document_orientation::DocumentOrientationPredictor;
 pub use document_rectification::DocumentRectificationPredictor;
 #[cfg(feature = "formula-recognition")]
 pub use formula_recognition::{FormulaModelKind, FormulaRecognitionPredictor};
-pub use layout_detection::LayoutDetectionPredictor;
+pub use layout_detection::{
+    LayoutDetectionDetailedResult, LayoutDetectionPredictor, PageDeformation,
+};
 pub use seal_text_detection::SealTextDetectionPredictor;
 pub use table_cell_detection::{TableCellDetectionPredictor, TableCellModelVariant};
 pub use table_classification::TableClassificationPredictor;
