@@ -17,7 +17,7 @@ use http::{
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower_service::Service;
 
-use super::{ProxyDst, Tunneling, dst_host, dst_port, read, send};
+use super::{Tunneling, dst_host, dst_port, proxy_dst_debug, read, send};
 use crate::error::BoxError;
 
 /// Maximum number of headers accepted in the proxy response.
@@ -108,7 +108,7 @@ impl<C: fmt::Debug> fmt::Debug for TunnelConnector<C> {
         f.debug_struct("TunnelConnector")
             .field("headers", &self.headers)
             .field("inner", &self.inner)
-            .field("proxy_dst", &ProxyDst(&self.proxy_dst))
+            .field("proxy_dst", &proxy_dst_debug(&self.proxy_dst))
             .finish()
     }
 }
@@ -229,10 +229,18 @@ where
         let parsed = match res.parse(head) {
             Ok(httparse::Status::Complete(parsed)) => parsed,
             Ok(httparse::Status::Partial) => continue,
-            Err(httparse::Error::TooManyHeaders) => {
-                return Err(TunnelError::ProxyHeadersTooLong);
+            Err(err) => {
+                debug!(
+                    status = res.code,
+                    reason = res.reason,
+                    error = %err,
+                    "invalid proxy CONNECT response"
+                );
+                return Err(match err {
+                    httparse::Error::TooManyHeaders => TunnelError::ProxyHeadersTooLong,
+                    err => TunnelError::Parse(err.into()),
+                });
             }
-            Err(err) => return Err(TunnelError::Parse(err.into())),
         };
         let status = res
             .code
@@ -247,10 +255,18 @@ where
                 debug_assert_eq!(start + parsed, len);
                 return Ok(());
             }
-            StatusCode::PROXY_AUTHENTICATION_REQUIRED => {
-                return Err(TunnelError::ProxyAuthRequired);
+            s => {
+                debug!(
+                    status = s.as_u16(),
+                    reason = res.reason,
+                    "proxy CONNECT rejected"
+                );
+                return Err(if s == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                    TunnelError::ProxyAuthRequired
+                } else {
+                    TunnelError::TunnelUnsuccessful(s)
+                });
             }
-            s => return Err(TunnelError::TunnelUnsuccessful(s)),
         }
     }
 }

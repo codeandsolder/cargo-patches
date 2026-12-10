@@ -12,10 +12,11 @@ use http::{Request, Response};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use super::{ResponseFuture, TrySendError};
 use crate::{
     Result,
     body::Incoming,
-    dispatch::{self, TrySendError},
+    dispatch,
     error::{BoxError, Error},
     proto::{
         self,
@@ -163,7 +164,7 @@ where
 {
     /// Sends a `Request` on the associated connection.
     ///
-    /// Returns a future that if successful, yields the `Response`.
+    /// Returns a [`ResponseFuture`] that yields the `Response` on success.
     ///
     /// # Errors
     ///
@@ -178,30 +179,15 @@ where
     /// The connection remains usable for other current and subsequent requests.
     /// Keep driving the connection and its background tasks so the reset can
     /// reach the peer.
-    #[allow(clippy::result_large_err)]
-    pub fn try_send_request(
-        &mut self,
-        req: Request<B>,
-    ) -> impl Future<Output = Result<Response<Incoming>, TrySendError<Request<B>>>> + use<B> {
-        let sent = self.dispatch.try_send(req);
-        async move {
-            match sent {
-                Ok(rx) => match rx.await {
-                    Ok(Ok(res)) => Ok(res),
-                    Ok(Err(err)) => Err(err),
-                    // this is definite bug if it happens, but it shouldn't happen!
-                    Err(_) => panic!("dispatch dropped without returning error"),
-                },
-                Err(req) => {
-                    debug!("connection was not ready");
-                    let error = Error::new_canceled().with("connection was not ready");
-                    Err(TrySendError {
-                        error,
-                        message: Some(req),
-                    })
-                }
+    pub fn try_send_request(&mut self, req: Request<B>) -> ResponseFuture<B> {
+        let sent = self.dispatch.try_send(req).map_err(|request| {
+            debug!("connection was not ready");
+            TrySendError {
+                error: Error::new_canceled().with("connection was not ready"),
+                message: Some(request),
             }
-        }
+        });
+        ResponseFuture::new(sent)
     }
 }
 
@@ -252,7 +238,7 @@ where
     /// This setting is configured in a [`SETTINGS_MAX_CONCURRENT_STREAMS` parameter][1] in a
     /// `SETTINGS` frame, and may change throughout the connection lifetime.
     ///
-    /// [1]: https://datatracker.ietf.org/doc/html/rfc7540#section-5.1.2
+    /// [1]: https://datatracker.ietf.org/doc/html/rfc9113#section-5.1.2
     pub fn current_max_send_streams(&self) -> usize {
         self.inner.1.current_max_send_streams()
     }
@@ -262,7 +248,7 @@ where
     /// This setting is configured in a [`SETTINGS_MAX_CONCURRENT_STREAMS` parameter][1] in a
     /// `SETTINGS` frame, and may change throughout the connection lifetime.
     ///
-    /// [1]: https://datatracker.ietf.org/doc/html/rfc7540#section-5.1.2
+    /// [1]: https://datatracker.ietf.org/doc/html/rfc9113#section-5.1.2
     pub fn current_max_recv_streams(&self) -> usize {
         self.inner.1.current_max_recv_streams()
     }
@@ -316,6 +302,9 @@ where
     /// Returns an [`is_user`](crate::Error::is_user) error if keep-alive is
     /// enabled without a [`timer`](Self::timer), or an error if the HTTP/2
     /// connection handshake fails.
+    ///
+    /// Returns an error before I/O if adaptive flow control is disabled and
+    /// [`Http2Options::initial_stream_window_size`] exceeds 2³¹ − 1.
     pub async fn handshake<T, B>(self, io: T) -> Result<(SendRequest<B>, Connection<T, B, Ex>)>
     where
         T: AsyncRead + AsyncWrite + Unpin,
@@ -341,6 +330,11 @@ where
             .max_local_error_reset_streams(self.opts.max_local_error_reset_streams);
         if let Some(id) = self.opts.initial_stream_id {
             builder.initial_stream_id(id);
+        }
+        if !self.opts.adaptive_window
+            && let Some(target) = self.opts.initial_stream_window_size
+        {
+            builder.initial_stream_window_size(target);
         }
         if let Some(max) = self.opts.max_pending_accept_reset_streams {
             builder.max_pending_accept_reset_streams(max);

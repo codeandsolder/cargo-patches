@@ -1,7 +1,7 @@
 use std::{
-    convert::Infallible,
     future::Future,
     marker::Unpin,
+    mem::DropGuard,
     pin::Pin,
     task::{Context, Poll, ready},
 };
@@ -30,6 +30,7 @@ pub(crate) struct Dispatcher<D, Bs: Body, I, T> {
     /// Set when the dispatch gave up on the exchange; shutdown is skipped, so neither buffered
     /// writes nor a TLS close_notify are flushed.
     is_aborted: bool,
+    pending_result: Option<Result<Dispatched>>,
 }
 
 pub(crate) trait Dispatch {
@@ -52,6 +53,8 @@ pub(crate) trait Dispatch {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), ()>>;
 
     fn should_poll(&self) -> bool;
+
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<()>;
 }
 
 pin_project_lite::pin_project! {
@@ -87,6 +90,7 @@ where
             body_rx: Box::pin(None),
             is_closing: false,
             is_aborted: false,
+            pending_result: None,
         }
     }
 
@@ -117,18 +121,41 @@ where
         cx: &mut Context<'_>,
         should_shutdown: bool,
     ) -> Poll<Result<Dispatched>> {
-        Poll::Ready(ready!(self.poll_inner(cx, should_shutdown)).or_else(|e| {
-            // Be sure to alert a streaming body of the failure.
-            if let Some(mut body) = self.body_tx.take() {
-                body.send_error(Error::new_body("connection error"))
+        let result = match self.pending_result.take() {
+            Some(result) => result,
+            None => {
+                let result = ready!(self.poll_inner(cx, should_shutdown)).or_else(|e| {
+                    // Be sure to alert a streaming body of the failure with a
+                    // more specific error than the drop guard would provide.
+                    if let Some(mut body) = self.body_tx.take() {
+                        body.send_error(Error::new_body("connection error"))
+                    }
+                    // An error means we're shutting down either way.
+                    // We just try to give the error to the user,
+                    // and close the connection with an Ok. If we
+                    // cannot give it to the user, then return the Err.
+                    self.dispatch.recv_msg(Err(e))?;
+                    Ok(Dispatched::Shutdown)
+                });
+                // An upgrade hands off the connection rather than shutting it down.
+                // Preserve the sender's readiness until the dispatcher is dropped.
+                if matches!(result, Ok(Dispatched::Upgrade(_))) {
+                    return Poll::Ready(result);
+                }
+                result
             }
-            // An error means we're shutting down either way.
-            // We just try to give the error to the user,
-            // and close the connection with an Ok. If we
-            // cannot give it to the user, then return the Err.
-            self.dispatch.recv_msg(Err(e))?;
-            Ok(Dispatched::Shutdown)
-        }))
+        };
+
+        // Closing a channel does not prevent an already-started send from
+        // publishing later. Drain it before completing so a caller holding
+        // the sender while awaiting its response cannot strand a callback.
+        match self.dispatch.poll_close(cx) {
+            Poll::Ready(()) => Poll::Ready(result),
+            Poll::Pending => {
+                self.pending_result = Some(result);
+                Poll::Pending
+            }
+        }
     }
 
     fn poll_inner(
@@ -385,11 +412,16 @@ where
             } else if !self.conn.can_buffer_body() {
                 ready!(self.poll_flush(cx))?;
             } else {
-                // A new scope is needed :(
-                if let (Some(mut body), clear_body) =
-                    OptGuard::new(self.body_rx.as_mut()).guard_mut()
-                {
-                    debug_assert!(!*clear_body, "opt guard defaults to keeping body");
+                let mut body_guard = DropGuard::new(
+                    (self.body_rx.as_mut(), false),
+                    |(mut body_rx, clear_body)| {
+                        if clear_body {
+                            body_rx.set(None);
+                        }
+                    },
+                );
+                let (body_rx, clear_body) = &mut *body_guard;
+                if let Some(mut body) = body_rx.as_mut().as_pin_mut() {
                     if !self.conn.can_write_body() {
                         trace!(
                             "no more write body allowed, user body is_end_stream = {}",
@@ -415,7 +447,7 @@ where
                                     trace!("discarding empty chunk");
                                     self.conn.end_body()?;
                                 } else {
-                                    self.conn.write_body_and_end(chunk);
+                                    self.conn.write_body_and_end(chunk)?;
                                 }
                             } else {
                                 if chunk.remaining() == 0 {
@@ -509,33 +541,6 @@ where
     }
 }
 
-// ===== impl OptGuard =====
-
-/// A drop guard to allow a mutable borrow of an Option while being able to
-/// set whether the `Option` should be cleared on drop.
-struct OptGuard<'a, T>(Pin<&'a mut Option<T>>, bool);
-
-impl<'a, T> OptGuard<'a, T> {
-    #[inline]
-    fn new(pin: Pin<&'a mut Option<T>>) -> Self {
-        OptGuard(pin, false)
-    }
-
-    #[inline]
-    fn guard_mut(&mut self) -> (Option<Pin<&mut T>>, &mut bool) {
-        (self.0.as_mut().as_pin_mut(), &mut self.1)
-    }
-}
-
-impl<T> Drop for OptGuard<'_, T> {
-    #[inline]
-    fn drop(&mut self) {
-        if self.1 {
-            self.0.set(None);
-        }
-    }
-}
-
 // ===== impl SenderGuard =====
 
 /// A guard for the body `Sender`.
@@ -588,17 +593,17 @@ where
 
     type PollBody = B;
 
-    type PollError = Infallible;
+    type PollError = !;
 
     type RecvItem = proto::ResponseHead;
 
     fn poll_msg(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<(Self::PollItem, Self::PollBody), Infallible>>> {
+    ) -> Poll<Option<Result<(Self::PollItem, Self::PollBody), Self::PollError>>> {
         let mut this = self.as_mut();
         debug_assert!(!this.rx_closed);
-        match this.rx.poll_recv(cx) {
+        match this.rx.poll_recv_bounded(cx) {
             Poll::Ready(Some((req, mut cb))) => {
                 // check that future hasn't been canceled already
                 match cb.poll_canceled(cx) {
@@ -631,43 +636,37 @@ where
 
     fn recv_msg(&mut self, msg: Result<(Self::RecvItem, Incoming)>) -> Result<()> {
         match msg {
-            Ok((msg, body)) => {
-                if let Some(cb) = self.callback.take() {
-                    let res = msg.into_response(body);
-                    cb.send(Ok(res));
-                    Ok(())
-                } else {
-                    // Getting here is likely a bug! An error should have happened
-                    // in Conn::require_empty_read() before ever parsing a
-                    // full message!
-                    Err(Error::new_unexpected_message())
-                }
+            Ok((msg, body)) if let Some(cb) = self.callback.take() => {
+                let res = msg.into_response(body);
+                cb.send(Ok(res));
+                Ok(())
             }
-            Err(err) => {
-                if let Some(cb) = self.callback.take() {
-                    cb.send(Err(TrySendError {
-                        error: err,
-                        message: None,
-                    }));
-                    Ok(())
-                } else if !self.rx_closed {
-                    self.rx.close();
-                    if let Some((req, cb)) = self.rx.try_recv() {
-                        trace!("canceling queued request with connection error: {}", err);
-                        // in this case, the message was never even started, so it's safe to tell
-                        // the user that the request was completely canceled
-                        cb.send(Err(TrySendError {
-                            error: Error::new_canceled().with(err),
-                            message: Some(req),
-                        }));
-                        Ok(())
-                    } else {
-                        Err(err)
-                    }
-                } else {
-                    Err(err)
-                }
+            // Bind both fields so the body drops before the message head.
+            Ok((_msg, _body)) => {
+                // Conn::require_empty_read() should have caught the unsolicited response.
+                Err(Error::new_unexpected_message())
             }
+            Err(err) if let Some(cb) = self.callback.take() => {
+                cb.send(Err(TrySendError {
+                    error: err,
+                    message: None,
+                }));
+                Ok(())
+            }
+            Err(err) if !self.rx_closed => {
+                self.rx.close();
+                let Some((req, cb)) = self.rx.try_recv() else {
+                    return Err(err);
+                };
+                trace!("canceling queued request with connection error: {}", err);
+                // This request has not started, so it can still be returned.
+                cb.send(Err(TrySendError {
+                    error: Error::new_canceled().with(err),
+                    message: Some(req),
+                }));
+                Ok(())
+            }
+            Err(err) => Err(err),
         }
     }
 
@@ -688,13 +687,48 @@ where
     fn should_poll(&self) -> bool {
         self.callback.is_none()
     }
+
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.rx.poll_close(cx)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{task::Waker, time::Duration};
 
     use super::{proto::http1, *};
+
+    #[test]
+    fn request_body_is_kept_until_eof_or_error() {
+        let mut cx = Context::from_waker(Waker::noop());
+
+        for abort in [false, true] {
+            let io = tokio_test::io::Builder::new().build();
+            let (mut tx, rx) = dispatch::channel();
+            let conn = Conn::<_, Bytes, http1::role::Client>::new(io);
+            let mut dispatcher = Dispatcher::new(Client::new(rx), conn);
+            let (body_tx, body) = Incoming::channel();
+            let request = Request::post("/").body(body).unwrap();
+            let _response = tx.try_send(request).unwrap();
+
+            assert!(dispatcher.poll_write(&mut cx).is_pending());
+            assert!(dispatcher.body_rx.is_some());
+
+            if abort {
+                body_tx.abort();
+                std::assert_matches!(
+                    dispatcher.poll_write(&mut cx),
+                    Poll::Ready(Err(error)) if error.is_user()
+                );
+            } else {
+                drop(body_tx);
+                assert!(dispatcher.poll_write(&mut cx).is_pending());
+                assert!(!dispatcher.conn.can_write_body());
+            }
+            assert!(dispatcher.body_rx.is_none());
+        }
+    }
 
     #[test]
     fn client_read_bytes_before_writing_request() {

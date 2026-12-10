@@ -1579,6 +1579,77 @@ mod conn {
     }
 
     #[tokio::test]
+    async fn http1_readiness_stays_pending_until_response() {
+        let (client_io, server_io, _) = setup_duplex_test_server();
+        let received = Arc::new(Notify::new());
+        let respond = Arc::new(Notify::new());
+        let service = hyper::service::service_fn({
+            let received = received.clone();
+            let respond = respond.clone();
+            move |_| {
+                received.notify_one();
+                let respond = respond.clone();
+                async move {
+                    respond.notified().await;
+                    Ok::<_, std::convert::Infallible>(Response::new(Empty::<Bytes>::new()))
+                }
+            }
+        });
+        let server = tokio::spawn(
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(server_io), service),
+        );
+        let (mut client, mut connection) = conn::http1::Builder::default()
+            .handshake(client_io)
+            .await
+            .unwrap();
+        let response = client.try_send_request(
+            Request::get("/")
+                .header("host", "localhost")
+                .body(Empty::<Bytes>::new())
+                .unwrap(),
+        );
+
+        poll_fn(|cx| {
+            // An exhausted coop budget makes the queue return Pending even with
+            // a buffered request. Readiness must not be re-signaled here.
+            while let Poll::Ready(restore) = tokio::task::coop::poll_proceed(cx) {
+                restore.made_progress();
+            }
+            assert!(Pin::new(&mut connection).poll(cx).is_pending());
+            assert!(
+                client.poll_ready(cx).is_pending(),
+                "dispatcher should not report ready while a request is still buffered"
+            );
+            assert!(!client.is_ready());
+            Poll::Ready(())
+        })
+        .await;
+
+        let connection = tokio::spawn(connection);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            received.notified().await;
+            assert!(!client.is_ready(), "connection is serving the request");
+            poll_fn(|cx| {
+                assert!(client.poll_ready(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+
+            respond.notify_one();
+            assert_eq!(response.await.unwrap().status(), StatusCode::OK);
+            client.ready().await.unwrap();
+            assert!(client.is_ready());
+
+            drop(client);
+            connection.await.unwrap().unwrap();
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .expect("HTTP/1 readiness should recover after the response");
+    }
+
+    #[tokio::test]
     async fn http1_response_lf_crlf_terminator() {
         struct SplitRead {
             io: DuplexStream,
@@ -1739,14 +1810,18 @@ mod conn {
                     .keep_alive(false)
                     .serve_connection(
                         TokioIo::new(server_io),
-                        hyper::service::service_fn(|request| async move {
-                            assert_eq!(request.headers()["transfer-encoding"], "chunked");
-                            // The whole request must arrive, terminating chunk included.
-                            // Before the fix the body's chunk arrives but `0\r\n\r\n`
-                            // never does, so collecting the body waits forever.
-                            assert_eq!(concat(request.into_body()).await.unwrap(), "hello");
-                            Ok::<_, std::convert::Infallible>(Response::new(Empty::<Bytes>::new()))
-                        }),
+                        hyper::service::service_fn(
+                            async |request: Request<hyper::body::Incoming>| {
+                                assert_eq!(request.headers()["transfer-encoding"], "chunked");
+                                // The whole request must arrive, terminating chunk included.
+                                // Before the fix the body's chunk arrives but `0\r\n\r\n`
+                                // never does, so collecting the body waits forever.
+                                assert_eq!(concat(request.into_body()).await.unwrap(), "hello");
+                                Ok::<_, std::convert::Infallible>(Response::new(
+                                    Empty::<Bytes>::new(),
+                                ))
+                            },
+                        ),
                     )
                     .await
                     .unwrap();
@@ -1872,12 +1947,14 @@ mod conn {
                     hyper::server::conn::http1::Builder::new()
                         .serve_connection(
                             TokioIo::new(server_io),
-                            hyper::service::service_fn(|request| async move {
-                                assert!(!request.headers().contains_key("connection"));
-                                Ok::<_, std::convert::Infallible>(Response::new(Full::new(
-                                    Bytes::from_static(b"hello"),
-                                )))
-                            }),
+                            hyper::service::service_fn(
+                                async |request: Request<hyper::body::Incoming>| {
+                                    assert!(!request.headers().contains_key("connection"));
+                                    Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                        Bytes::from_static(b"hello"),
+                                    )))
+                                },
+                            ),
                         )
                         .await
                         .unwrap();
@@ -1928,7 +2005,7 @@ mod conn {
                     .serve_connection(
                         TokioIo::new(server_io),
                         hyper::service::service_fn(
-                            |request: Request<hyper::body::Incoming>| async {
+                            async |request: Request<hyper::body::Incoming>| {
                                 let (body, trailers) =
                                     crate::concat_with_trailers(request.into_body())
                                         .await
@@ -2109,6 +2186,205 @@ mod conn {
         })
         .await
         .expect("response with repeated trailers should finish");
+    }
+
+    #[tokio::test]
+    async fn http1_final_body_frame_shorter_than_content_length() {
+        let (client_io, server_io, _) = setup_duplex_test_server();
+        let server = tokio::spawn(hyper::server::conn::http1::Builder::new().serve_connection(
+            TokioIo::new(server_io),
+            hyper::service::service_fn(|req: Request<hyper::body::Incoming>| async move {
+                concat(req.into_body()).await?;
+                Ok::<_, hyper::Error>(Response::new(Empty::<Bytes>::new()))
+            }),
+        ));
+
+        let (mut client, connection) = conn::http1::Builder::default()
+            .handshake(client_io)
+            .await
+            .unwrap();
+        let connection = tokio::spawn(connection);
+
+        // Full ends the body when it yields its only frame.
+        let request = Request::post("/")
+            .header("content-length", "10")
+            .body(Full::new(Bytes::from_static(b"hello")))
+            .unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(2), client.try_send_request(request))
+            .await
+            .expect("short request body should fail without a response")
+            .expect_err("short request body should fail");
+        assert!(err.error().is_body_write_aborted(), "{err:?}");
+
+        connection.await.unwrap().unwrap();
+        let _ = server.await.unwrap();
+    }
+
+    #[cfg(not(miri))]
+    #[tokio::test]
+    async fn http1_close_drains_pending_requests_on_reset() {
+        http1_close_drains_pending_requests(true, true).await;
+    }
+
+    #[cfg(not(miri))]
+    #[tokio::test]
+    async fn http1_close_drains_pending_requests_on_eof() {
+        http1_close_drains_pending_requests(false, true).await;
+    }
+
+    #[cfg(not(miri))]
+    #[tokio::test]
+    async fn http1_close_drains_pending_requests_without_shutdown() {
+        http1_close_drains_pending_requests(false, false).await;
+    }
+
+    #[cfg(not(miri))]
+    async fn http1_close_drains_pending_requests(reset: bool, should_shutdown: bool) {
+        use std::{future::Future, pin::pin, task::Waker};
+
+        struct ClosingIo {
+            io: DuplexStream,
+            reset: bool,
+            eof: bool,
+            flushes: Arc<AtomicUsize>,
+        }
+
+        impl tokio::io::AsyncRead for ClosingIo {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                assert!(!self.eof, "closed IO must not be read again");
+                let filled = buf.filled().len();
+                // Observe the transport close even when the dispatch channel must yield.
+                let read = poll_fn(|cx| Pin::new(&mut self.io).poll_read(cx, buf));
+                std::task::ready!(pin!(tokio::task::coop::unconstrained(read)).poll(cx))?;
+                self.eof = buf.filled().len() == filled;
+                if self.eof && self.reset {
+                    Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            }
+        }
+
+        impl tokio::io::AsyncWrite for ClosingIo {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                Pin::new(&mut self.io).poll_write(cx, buf)
+            }
+
+            fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                self.flushes.fetch_add(1, Ordering::Relaxed);
+                Pin::new(&mut self.io).poll_flush(cx)
+            }
+
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.io).poll_shutdown(cx)
+            }
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(1024);
+            let (close, closed) = oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let mut connection = pin!(hyper::server::conn::http1::Builder::new()
+                    .serve_connection(
+                        TokioIo::new(server_io),
+                        hyper::service::service_fn(|request: Request<hyper::body::Incoming>| async move {
+                            assert_eq!(request.uri(), "/");
+                            Ok::<_, std::convert::Infallible>(Response::new(Empty::<Bytes>::new()))
+                        }),
+                    ));
+                tokio::select! {
+                    result = &mut connection => panic!("server closed before being asked: {result:?}"),
+                    signal = closed => signal.unwrap(),
+                }
+                connection.as_mut().graceful_shutdown();
+                connection.await.unwrap();
+            });
+
+            let flushes = Arc::new(AtomicUsize::new(0));
+            let (mut client, mut connection) = conn::http1::Builder::default()
+                .handshake(ClosingIo {
+                    io: client_io,
+                    reset,
+                    eof: false,
+                    flushes: flushes.clone(),
+                })
+                .await
+                .unwrap();
+
+            // Complete an exchange to put the connection into idle keep-alive.
+            let mut first = pin!(client.try_send_request(Request::new(Empty::<Bytes>::new())));
+            let response = poll_fn(|cx| {
+                assert!(Pin::new(&mut connection).poll(cx).is_pending());
+                first.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(client.is_ready());
+
+            close.send(()).unwrap();
+            server.await.unwrap();
+            let request = client.try_send_request(
+                Request::get("/not-sent")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+            );
+            let mut driver = tokio_test::task::spawn(poll_fn(|cx| {
+                if should_shutdown {
+                    Pin::new(&mut connection).poll(cx)
+                } else {
+                    connection.poll_without_shutdown(cx)
+                }
+            }));
+
+            // Exhaust Tokio's cooperative budget so the closed dispatch channel yields.
+            // This exercises the same drain path as an in-progress send.
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::coop::consume_budget().await;
+            }
+            assert!(
+                driver.poll().is_pending(),
+                "must finish draining before exiting"
+            );
+            let cx = &mut Context::from_waker(Waker::noop());
+            assert!(matches!(client.poll_ready(cx), Poll::Ready(Err(_))));
+
+            // Resume the drain without polling the closed transport again.
+            let flushes_at_close = flushes.load(Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            assert!(driver.is_woken());
+            let result = tokio_test::assert_ready!(driver.poll());
+            assert_eq!(flushes.load(Ordering::Relaxed), flushes_at_close);
+            if reset {
+                let error = result.expect_err("connection reset error");
+                let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+                assert_eq!(source.kind(), io::ErrorKind::ConnectionReset);
+            } else {
+                result.unwrap();
+            }
+
+            // Cancellation must complete while both the sender and driver remain alive.
+            let error = request
+                .now_or_never()
+                .expect("queued request must finish")
+                .unwrap_err();
+            assert!(error.error().is_canceled());
+            assert_eq!(error.message().unwrap().uri(), "/not-sent");
+            assert!(matches!(client.poll_ready(cx), Poll::Ready(Err(_))));
+        })
+        .await
+        .expect("closing connection should finish");
     }
 
     #[tokio::test]
@@ -2949,6 +3225,51 @@ mod conn {
     }
 
     #[tokio::test]
+    async fn http1_conn_coerces_http2_streaming_request() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io, _) = setup_duplex_test_server();
+            let svc = hyper::service::service_fn(|req: Request<hyper::body::Incoming>| async {
+                assert_eq!(req.method(), Method::POST);
+                assert_eq!(req.version(), hyper::Version::HTTP_11);
+                let chunked = req.headers().get("transfer-encoding").cloned();
+                let body = concat(req).await?;
+                assert_eq!(body, "hello world");
+                assert_eq!(chunked.as_ref().unwrap(), "chunked");
+                Ok::<_, hyper::Error>(Response::new(Full::new(body)))
+            });
+            let server = tokio::spawn(
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(server_io), svc),
+            );
+
+            let (mut client, connection) = conn::http1::Builder::default()
+                .handshake(client_io)
+                .await
+                .unwrap();
+            let connection = tokio::spawn(connection);
+            let body = StreamBody::new(futures_util::stream::iter([
+                Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from_static(b"hello"))),
+                Ok(Frame::data(Bytes::from_static(b" world"))),
+            ]));
+            assert_eq!(body.size_hint().exact(), None);
+            let req = Request::post("/a")
+                .version(hyper::Version::HTTP_2)
+                .body(body)
+                .unwrap();
+
+            let response = client.try_send_request(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(concat(response).await.unwrap(), "hello world");
+
+            drop(client);
+            connection.await.unwrap().unwrap();
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .expect("coerced request body should reach the server");
+    }
+
+    #[tokio::test]
     async fn http1_rejects_request_version_without_http1_form() {
         // The mock panics on any write other than the final HTTP/1.1 request.
         let io = tokio_test::io::Builder::new()
@@ -3121,7 +3442,7 @@ mod conn {
         assert!(!io.shutdown_called, "upgrade shouldn't shutdown AsyncWrite");
         rt.block_on(poll_fn(|ctx| {
             let ready = client.poll_ready(ctx);
-            assert!(matches!(ready, Poll::Ready(Err(_))));
+            std::assert_matches!(&ready, Poll::Ready(Err(_)));
             ready
         }))
         .unwrap_err();
@@ -3214,7 +3535,7 @@ mod conn {
 
         rt.block_on(poll_fn(|ctx| {
             let ready = client.poll_ready(ctx);
-            assert!(matches!(ready, Poll::Ready(Err(_))));
+            std::assert_matches!(&ready, Poll::Ready(Err(_)));
             ready
         }))
         .unwrap_err();
@@ -3464,6 +3785,105 @@ mod conn {
 
     #[cfg(feature = "http2")]
     #[tokio::test]
+    async fn http2_shutdown_drains_queued_request_before_resolving() {
+        use std::pin::pin;
+
+        use tokio::{
+            io::{AsyncRead, ReadBuf, ReadHalf},
+            task::coop,
+        };
+
+        type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+        #[derive(Clone)]
+        struct CaptureExecutor(std::sync::mpsc::Sender<Task>);
+
+        impl<F: Future<Output = ()> + Send + 'static> netty::rt::Executor<F> for CaptureExecutor {
+            fn execute(&self, future: F) {
+                self.0.send(Box::pin(future)).unwrap();
+            }
+        }
+
+        struct UnconstrainedRead(ReadHalf<DuplexStream>);
+
+        impl AsyncRead for UnconstrainedRead {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                // Let the transport observe EOF even when the dispatcher has to yield.
+                let read = poll_fn(|cx| Pin::new(&mut self.0).poll_read(cx, buf));
+                pin!(coop::unconstrained(read)).poll(cx)
+            }
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io) = tokio::io::duplex(4096);
+            let (read, write) = tokio::io::split(client_io);
+            let (tasks_tx, tasks_rx) = std::sync::mpsc::channel();
+            let (mut client, mut conn) = conn::http2::Builder::new(CaptureExecutor(tasks_tx))
+                .handshake(tokio::io::join(UnconstrainedRead(read), write))
+                .await
+                .unwrap();
+            let mut driver = tasks_rx.try_recv().unwrap();
+            let mut server = Box::pin(
+                hyper::server::conn::http2::Builder::new(TokioExecutor).serve_connection(
+                    TokioIo::new(server_io),
+                    hyper::service::service_fn(async |_| {
+                        Ok::<_, std::convert::Infallible>(Response::new(Empty::<Bytes>::new()))
+                    }),
+                ),
+            );
+
+            // Establish the connection, then close the server while the client driver is idle.
+            let request = |uri| Request::get(uri).body(Empty::<Bytes>::new()).unwrap();
+            let mut first = pin!(client.try_send_request(request("https://localhost/")));
+            let response = poll_fn(|cx| {
+                assert!(driver.as_mut().poll(cx).is_pending());
+                assert!(server.as_mut().poll(cx).is_pending());
+                first.as_mut().poll(cx)
+            })
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            drop(response);
+            drop(server);
+
+            let queued_uri = "https://localhost/queued";
+            let response = client.try_send_request(request(queued_uri));
+            // Force the dispatch receiver to yield even though a request is queued.
+            while coop::has_budget_remaining() {
+                coop::consume_budget().await;
+            }
+            let (driver_poll, first_poll) = poll_fn(|cx| {
+                let driver_poll = driver.as_mut().poll(cx);
+                Poll::Ready((driver_poll, Pin::new(&mut conn).poll(cx)))
+            })
+            .await;
+            assert!(
+                client.is_closed(),
+                "transport should close in the first poll"
+            );
+            assert!(
+                first_poll.is_pending(),
+                "shutdown must wait for dispatch to drain"
+            );
+            assert!(driver_poll.is_pending());
+
+            driver.as_mut().await;
+            let _ = (&mut conn).await;
+            let err = response.await.expect_err("request should fail");
+            assert!(err.error().is_canceled());
+            assert_eq!(err.message().unwrap().uri(), queued_uri);
+            drop(conn);
+        })
+        .await
+        .expect("connection and queued request should finish");
+    }
+
+    #[cfg(feature = "http2")]
+    #[tokio::test]
     async fn http2_detect_conn_eof() {
         use futures_util::future;
 
@@ -3618,7 +4038,7 @@ mod conn {
             hyper::server::conn::http2::Builder::new(TokioExecutor)
                 .serve_connection(
                     TokioIo::new(server_io),
-                    hyper::service::service_fn(|request: Request<hyper::body::Incoming>| async {
+                    hyper::service::service_fn(async |request: Request<hyper::body::Incoming>| {
                         Ok::<_, std::convert::Infallible>(Response::new(request.into_body()))
                     }),
                 )
@@ -3633,15 +4053,13 @@ mod conn {
         let per_connection = spawned.load(Ordering::Relaxed);
 
         // Each new stream waits to open, which once spawned a body and a response task.
-        let responses = (0..8)
-            .map(|_| {
-                client.try_send_request(
-                    Request::post("https://localhost/")
-                        .body(Full::new(Bytes::from_static(b"hello")))
-                        .unwrap(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let responses = Vec::from_fn(8, |_| {
+            client.try_send_request(
+                Request::post("https://localhost/")
+                    .body(Full::new(Bytes::from_static(b"hello")))
+                    .unwrap(),
+            )
+        });
         for response in future::join_all(responses).await {
             let body = concat(response.unwrap().into_body()).await.unwrap();
             assert_eq!(body.as_ref(), b"hello");
@@ -3658,7 +4076,7 @@ mod conn {
             hyper::server::conn::http2::Builder::new(TokioExecutor)
                 .serve_connection(
                     TokioIo::new(server_io),
-                    hyper::service::service_fn(|request: Request<hyper::body::Incoming>| async {
+                    hyper::service::service_fn(async |request: Request<hyper::body::Incoming>| {
                         Ok::<_, std::convert::Infallible>(Response::new(request.into_body()))
                     }),
                 )
@@ -3691,7 +4109,17 @@ mod conn {
         })
         .await
         .expect("dispatch should stop once the connection is dropped");
-        assert!(client.try_send_request(request()).await.is_err());
+        let mut error = client
+            .try_send_request(request())
+            .await
+            .expect_err("closed dispatch should reject the request");
+        assert!(error.error().is_canceled());
+        let unsent = error
+            .take_message()
+            .expect("dispatch should return the request");
+        assert_eq!(unsent.method(), Method::POST);
+        assert_eq!(unsent.uri(), "https://localhost/");
+        assert_eq!(concat(unsent.into_body()).await.unwrap().as_ref(), b"hello");
         server.abort();
     }
 
@@ -3763,7 +4191,7 @@ mod conn {
             hyper::server::conn::http2::Builder::new(TokioExecutor)
                 .serve_connection(
                     TokioIo::new(server_io),
-                    hyper::service::service_fn(|request: Request<hyper::body::Incoming>| async {
+                    hyper::service::service_fn(async |request: Request<hyper::body::Incoming>| {
                         Ok::<_, std::convert::Infallible>(Response::new(request.into_body()))
                     }),
                 )
@@ -4006,7 +4434,7 @@ mod conn {
                 .timer(TokioTimer)
                 .serve_connection(
                     sock,
-                    service_fn(|req| async move {
+                    service_fn(async |req| {
                         tokio::spawn(async move {
                             let _ = concat(req.into_body())
                                 .await
@@ -4069,16 +4497,15 @@ mod conn {
                 .expect("serve_connection");
         });
 
+        let mut options = Http2Options::builder()
+            .keep_alive_interval(Duration::MAX)
+            .keep_alive_timeout(Duration::MAX)
+            .keep_alive_while_idle(true)
+            .build();
+        options.max_send_buffer_size = usize::MAX;
         let (mut client, conn) = conn::http2::Builder::new(rt::TokioExecutor::new())
             .timer(rt::TokioTimer::new())
-            .options(
-                Http2Options::builder()
-                    .keep_alive_interval(Duration::MAX)
-                    .keep_alive_timeout(Duration::MAX)
-                    .keep_alive_while_idle(true)
-                    .max_send_buf_size(usize::MAX)
-                    .build(),
-            )
+            .options(options)
             .handshake(TokioIo::new(TokioIo::new(client_io)))
             .await
             .expect("http handshake");
@@ -4250,7 +4677,7 @@ mod conn {
                         .serve_connection(
                             TokioIo::new(server_io),
                             hyper::service::service_fn(
-                                |request: Request<hyper::body::Incoming>| async move {
+                                async |request: Request<hyper::body::Incoming>| {
                                     let mut response =
                                         Response::new(Full::new(Bytes::from_static(b"ok")));
                                     if request.uri().path() == "/large-headers" {
@@ -4499,6 +4926,169 @@ mod conn {
 
     #[cfg(feature = "http2")]
     #[tokio::test]
+    async fn h2_response_body_reset_without_end_stream() {
+        use futures_util::{StreamExt, stream};
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for content_length in [None, Some("10"), Some("3")] {
+                let (client_io, server_io, _) = setup_duplex_test_server();
+                let reset = Arc::new(Notify::new());
+                let service = hyper::service::service_fn({
+                    let reset = reset.clone();
+                    move |_req| {
+                        let mut response = Response::builder();
+                        if let Some(length) = content_length {
+                            response = response.header("content-length", length);
+                        }
+                        let reset = reset.clone();
+                        let data = Frame::data(Bytes::from_static(b"abc"));
+                        let frames = stream::iter([Ok(data)]).chain(stream::once(async move {
+                            reset.notified().await;
+                            Err(h2::Error::from(h2::Reason::NO_ERROR))
+                        }));
+                        let response = response.body(StreamBody::new(frames)).unwrap();
+                        future::ok::<_, std::convert::Infallible>(response)
+                    }
+                });
+                let server = tokio::spawn(
+                    hyper::server::conn::http2::Builder::new(TokioExecutor)
+                        .serve_connection(TokioIo::new(server_io), service),
+                );
+                let (mut client, connection) = conn::http2::Builder::new(rt::TokioExecutor::new())
+                    .handshake(client_io)
+                    .await
+                    .unwrap();
+                let connection = tokio::spawn(connection);
+                let request = Request::get("https://localhost/")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap();
+                let mut body = client.try_send_request(request).await.unwrap().into_body();
+                // Read the DATA before sending the reset so it reaches the body.
+                assert_eq!(
+                    body.frame().await.unwrap().unwrap().into_data().unwrap(),
+                    "abc"
+                );
+                reset.notify_one();
+
+                let err = match body.collect().await {
+                    Err(err) => err,
+                    Ok(_) => panic!("reset ended the response body cleanly with Content-Length {content_length:?}"),
+                };
+                let source = err.source().unwrap();
+                assert_eq!(
+                    source.downcast_ref::<::http2::Error>().unwrap().reason(),
+                    Some(::http2::Reason::NO_ERROR)
+                );
+                drop(client);
+                connection.await.unwrap().unwrap();
+                server.await.unwrap().unwrap();
+            }
+        })
+        .await
+        .expect("response body reset test timed out");
+    }
+
+    #[cfg(feature = "http2")]
+    #[tokio::test]
+    async fn http2_head_response_size_hint() {
+        use http_body_util::Either;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (method, end_stream, trailers, content_length) in [
+                (Method::HEAD, true, false, Some("5")),
+                (Method::HEAD, false, false, Some("5")),
+                (Method::HEAD, false, true, Some("5")),
+                (Method::HEAD, false, false, None),
+                (Method::GET, false, false, Some("5")),
+            ] {
+                let (client_io, server_io, _) = setup_duplex_test_server();
+                let finish = Arc::new(Notify::new());
+                let expected_body = if method == Method::HEAD {
+                    Bytes::new()
+                } else {
+                    Bytes::from_static(b"hello")
+                };
+                let response_body = expected_body.clone();
+                let expected_method = method.clone();
+                let service = hyper::service::service_fn({
+                    let finish = finish.clone();
+                    move |req: Request<hyper::body::Incoming>| {
+                        assert_eq!(req.method(), &expected_method);
+                        let mut response = Response::builder();
+                        if let Some(value) = content_length {
+                            response = response.header("content-length", value);
+                        }
+                        let body = if end_stream {
+                            Either::Left(Empty::new())
+                        } else {
+                            let finish = finish.clone();
+                            let data = response_body.clone();
+                            Either::Right(StreamBody::new(futures_util::stream::once(async move {
+                                finish.notified().await;
+                                let frame = if trailers {
+                                    let mut headers = HeaderMap::new();
+                                    headers.insert("x-finished", "yes".parse().unwrap());
+                                    Frame::trailers(headers)
+                                } else {
+                                    Frame::data(data)
+                                };
+                                Ok::<_, std::convert::Infallible>(frame)
+                            })))
+                        };
+                        future::ok::<_, std::convert::Infallible>(response.body(body).unwrap())
+                    }
+                });
+                let server = tokio::spawn(
+                    hyper::server::conn::http2::Builder::new(TokioExecutor)
+                        .serve_connection(TokioIo::new(server_io), service),
+                );
+
+                let (mut client, connection) = conn::http2::Builder::new(rt::TokioExecutor::new())
+                    .handshake(client_io)
+                    .await
+                    .unwrap();
+                let connection = tokio::spawn(connection);
+                let request = Request::builder()
+                    .method(method)
+                    .uri("https://localhost/")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap();
+                let response = client.try_send_request(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(
+                    response
+                        .headers()
+                        .get("content-length")
+                        .map(|value| value.to_str().unwrap()),
+                    content_length,
+                );
+                let mut body = response.into_body();
+                assert_eq!(body.size_hint().exact(), Some(expected_body.len() as u64));
+                assert_eq!(body.is_end_stream(), end_stream);
+
+                finish.notify_one();
+                let collected = (&mut body).collect().await.unwrap();
+                if trailers {
+                    assert_eq!(collected.trailers().unwrap()["x-finished"], "yes");
+                } else {
+                    assert!(collected.trailers().is_none());
+                }
+                assert_eq!(collected.to_bytes(), expected_body);
+                assert_eq!(body.size_hint().exact(), Some(0));
+                assert!(body.is_end_stream());
+                drop(body);
+
+                drop(client);
+                connection.await.unwrap().unwrap();
+                server.await.unwrap().unwrap();
+            }
+        })
+        .await
+        .expect("response bodies should complete");
+    }
+
+    #[cfg(feature = "http2")]
+    #[tokio::test]
     async fn h2_connect() {
         let (client_io, server_io, _) = setup_duplex_test_server();
 
@@ -4644,6 +5234,110 @@ mod conn {
         let error = client.try_send_request(req).await.unwrap_err().into_error();
 
         assert!(error.is_user());
+    }
+
+    #[cfg(feature = "http2")]
+    #[tokio::test]
+    async fn http2_wire_observation_survives_reused_connection() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for (keep_alive, before_ack) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let (client_io, server_io, _) = setup_duplex_test_server();
+                let (local_tx, local_rx) = oneshot::channel();
+                let (done_tx, done_rx) = oneshot::channel();
+                let server = tokio::spawn(async move {
+                    let (mut rd, mut wr) = tokio::io::split(server_io);
+                    let mut preface = [0; 24];
+                    rd.read_exact(&mut preface).await.unwrap();
+                    assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+                    let (kind, flags, stream, local) = read_frame(&mut rd).await;
+                    assert_eq!((kind, flags, stream), (FRAME_SETTINGS, 0, 0));
+                    local_tx.send(local).unwrap();
+                    // Repeated HEADER_TABLE_SIZE entries plus an unknown ID.
+                    let settings = [
+                        0, 1, 0, 0, 0, 100, 0xfa, 0xce, 0, 0, 0, 42, 0, 1, 0, 0, 0x10, 0,
+                    ];
+                    write_frame(&mut wr, FRAME_SETTINGS, 0, 0, &settings).await;
+                    if before_ack {
+                        write_frame(&mut wr, FRAME_WINDOW_UPDATE, 0, 0, &1234u32.to_be_bytes())
+                            .await;
+                    }
+                    write_frame(&mut wr, FRAME_SETTINGS, 1, 0, &[]).await;
+                    if !before_ack {
+                        write_frame(&mut wr, FRAME_WINDOW_UPDATE, 0, 0, &1234u32.to_be_bytes())
+                            .await;
+                    }
+                    for i in [1, 3] {
+                        loop {
+                            let (kind, _, stream, _) = read_frame(&mut rd).await;
+                            if kind == FRAME_HEADERS {
+                                assert_eq!(stream, i);
+                                break;
+                            }
+                        }
+                        if i == 3 {
+                            // Subsequent SETTINGS and window updates cannot overwrite the preface.
+                            write_frame(&mut wr, FRAME_SETTINGS, 0, 0, &[0, 1, 0, 0, 0, 200]).await;
+                            write_frame(&mut wr, FRAME_WINDOW_UPDATE, 0, 0, &4321u32.to_be_bytes())
+                                .await;
+                        }
+                        write_frame(&mut wr, FRAME_HEADERS, 0x5, i, &[0x88]).await;
+                    }
+                    done_rx.await.unwrap();
+                });
+                let mut builder = conn::http2::Builder::new(rt::TokioExecutor::new());
+                if keep_alive {
+                    builder = builder.timer(rt::TokioTimer::new()).options(
+                        Http2Options::builder()
+                            .keep_alive_interval(Duration::from_secs(60))
+                            .build(),
+                    );
+                }
+                let (mut client, conn) = builder
+                    .handshake::<_, Empty<Bytes>>(client_io)
+                    .await
+                    .unwrap();
+                let connection = tokio::spawn(conn);
+                let wire_local = local_rx.await.unwrap();
+                let local: Vec<_> = wire_local
+                    .chunks_exact(6)
+                    .map(|p| {
+                        (
+                            u16::from_be_bytes([p[0], p[1]]),
+                            u32::from_be_bytes(p[2..6].try_into().unwrap()),
+                        )
+                    })
+                    .collect();
+                for _ in 0..2 {
+                    let response = client
+                        .try_send_request(
+                            Request::get("https://localhost/")
+                                .body(Empty::new())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    response.into_body().collect().await.unwrap();
+                    let snapshot = client.http2_observation();
+                    assert!(snapshot.peer_settings_ack_received);
+                    assert_eq!(snapshot.local_settings, local);
+                    assert!(snapshot.peer_settings_received);
+                    assert_eq!(snapshot.peer_settings, [(1, 100), (0xface, 42), (1, 4096)]);
+                    assert_eq!(
+                        snapshot.first_connection_window_update,
+                        Some((1234, before_ack))
+                    );
+                }
+                done_tx.send(()).unwrap();
+                server.await.unwrap();
+                drop(client);
+                connection.abort();
+            }
+        })
+        .await
+        .expect("wire observation test timed out");
     }
 
     #[cfg(feature = "http2")]
@@ -4894,6 +5588,123 @@ mod conn {
 
     #[cfg(feature = "http2")]
     #[tokio::test]
+    async fn http2_initial_stream_window_size_sends_window_update() {
+        use tokio::io::{AsyncRead, ReadBuf, ReadHalf};
+
+        const ADVERTISED_WINDOW: u32 = 131_072;
+        const STREAM_WINDOW: u32 = 12 * 1024 * 1024;
+        // The response needs more capacity than SETTINGS_INITIAL_WINDOW_SIZE grants.
+        static RESPONSE_BODY: [u8; ADVERTISED_WINDOW as usize + 1] =
+            [0; ADVERTISED_WINDOW as usize + 1];
+
+        struct RecordingRead<'a> {
+            io: ReadHalf<DuplexStream>,
+            received: &'a mut Vec<u8>,
+        }
+
+        impl AsyncRead for RecordingRead<'_> {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                let filled = buf.filled().len();
+                std::task::ready!(Pin::new(&mut self.io).poll_read(cx, buf))?;
+                self.received.extend_from_slice(&buf.filled()[filled..]);
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client_io, server_io, _) = setup_duplex_test_server();
+
+            let server = tokio::spawn(async move {
+                let (read, write) = tokio::io::split(server_io);
+                let mut received = Vec::new();
+                let read = RecordingRead {
+                    io: read,
+                    received: &mut received,
+                };
+                let io = TokioIo::new(tokio::io::join(read, write));
+                hyper::server::conn::http2::Builder::new(TokioExecutor)
+                    .serve_connection(
+                        io,
+                        hyper::service::service_fn(async |_| {
+                            Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                Bytes::from_static(&RESPONSE_BODY),
+                            )))
+                        }),
+                    )
+                    .await
+                    .expect("Hyper connection");
+                received
+            });
+
+            let (mut client, conn) = conn::http2::Builder::new(rt::TokioExecutor::new())
+                .options(
+                    Http2Options::builder()
+                        .initial_window_size(ADVERTISED_WINDOW)
+                        .initial_stream_window_size(STREAM_WINDOW)
+                        .build(),
+                )
+                .handshake(client_io)
+                .await
+                .expect("http handshake");
+            let connection = tokio::spawn(conn);
+
+            let request = Request::get("https://localhost/")
+                .body(Empty::<Bytes>::new())
+                .unwrap();
+            let response = client.try_send_request(request).await.expect("request");
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.expect("response body");
+            assert_eq!(body.aggregate().remaining(), RESPONSE_BODY.len());
+            drop(client);
+            connection.await.expect("client task").expect("connection");
+
+            let received = server.await.expect("server task");
+            let mut frames = received
+                .strip_prefix(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                .expect("client preface");
+            let (kind, flags, stream, settings) = read_frame(&mut frames).await;
+            assert_eq!((kind, flags, stream), (FRAME_SETTINGS, 0, 0));
+            let initial_window = settings
+                .chunks_exact(6)
+                .find(|setting| setting[..2] == [0, 4])
+                .expect("SETTINGS_INITIAL_WINDOW_SIZE");
+            assert_eq!(initial_window[2..], ADVERTISED_WINDOW.to_be_bytes());
+
+            loop {
+                let (kind, flags, stream, _) = read_frame(&mut frames).await;
+                if kind == FRAME_HEADERS {
+                    assert_eq!(stream, 1);
+                    assert_eq!(flags & 0x4, 0x4, "END_HEADERS");
+                    break;
+                }
+                assert!(
+                    kind != FRAME_WINDOW_UPDATE || stream == 0,
+                    "stream WINDOW_UPDATE before request HEADERS"
+                );
+            }
+            let (kind, flags, stream, payload) = read_frame(&mut frames).await;
+            assert_eq!((kind, flags, stream), (FRAME_WINDOW_UPDATE, 0, 1));
+            assert_eq!(payload, (STREAM_WINDOW - ADVERTISED_WINDOW).to_be_bytes());
+
+            // The response beyond the advertised window must use the initial update.
+            while !frames.is_empty() {
+                let (kind, _, stream, _) = read_frame(&mut frames).await;
+                assert!(
+                    kind != FRAME_WINDOW_UPDATE || stream == 0,
+                    "unexpected extra stream WINDOW_UPDATE"
+                );
+            }
+        })
+        .await
+        .expect("test timed out");
+    }
+
+    #[cfg(feature = "http2")]
+    #[tokio::test]
     async fn http2_adaptive_window_waits_for_settings_ack() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (client_io, server_io, _) = setup_duplex_test_server();
@@ -4958,7 +5769,7 @@ mod conn {
             let mut read = 0;
             while read < 65_535 {
                 let frame = body.frame().await.expect("data").expect("frame");
-                read += frame.data_ref().map_or(0, Bytes::len);
+                read += frame.data_ref().map_or_default(Bytes::len);
             }
             read_tx.send(()).expect("server");
             let rest = body.collect().await.expect("body");
@@ -5290,7 +6101,10 @@ mod conn {
                 assert_ne!(n, 0, "client closed before sending request headers");
                 received.extend_from_slice(&buf[..n]);
 
-                if received.windows(4).any(|window| window == b"\r\n\r\n") {
+                if received
+                    .array_windows::<4>()
+                    .any(|window| window == b"\r\n\r\n")
+                {
                     break;
                 }
             }
@@ -5520,7 +6334,7 @@ mod conn {
         // reserve, so stream B can never ship its data frame.
         let body_b = BodyExt::boxed(
             http_body_util::Full::new(Bytes::from_static(b"b"))
-                .map_err(|never: std::convert::Infallible| match never {}),
+                .map_err(|never: std::convert::Infallible| never),
         );
         let req_b = Request::post("http://localhost/b").body(body_b).unwrap();
         let b_fut = client.try_send_request(req_b);

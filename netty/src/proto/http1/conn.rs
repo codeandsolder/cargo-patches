@@ -675,24 +675,27 @@ where
         }
     }
 
-    pub(super) fn write_body_and_end(&mut self, chunk: B) {
+    pub(super) fn write_body_and_end(&mut self, chunk: B) -> Result<()> {
         debug_assert!(self.can_write_body() && self.can_buffer_body());
         // empty chunks should be discarded at Dispatcher level
         debug_assert!(chunk.remaining() != 0);
 
         let state = match self.state.writing {
             Writing::Body(ref encoder) => {
-                let can_keep_alive = encoder.encode_and_end(chunk, self.io.write_buf());
-                if can_keep_alive {
-                    Writing::KeepAlive
-                } else {
-                    Writing::Closed
+                match encoder.encode_and_end(chunk, self.io.write_buf()) {
+                    Ok(true) => Writing::KeepAlive,
+                    Ok(false) => Writing::Closed,
+                    Err(not_eof) => {
+                        self.state.writing = Writing::Closed;
+                        return Err(Error::new_body_write_aborted().with(not_eof));
+                    }
                 }
             }
             _ => unreachable!("write_body invalid state: {:?}", self.state.writing),
         };
 
         self.state.writing = state;
+        Ok(())
     }
 
     pub(super) fn end_body(&mut self) -> Result<()> {
@@ -731,22 +734,18 @@ where
     // - Client: there is nothing we can do
     // - Server: if Response hasn't been written yet, we can send a 4xx response
     fn on_parse_error(&mut self, err: Error) -> Result<()> {
-        if let Writing::Init = self.state.writing {
-            if self.has_h2_prefix() {
-                return Err(Error::new_version_h2());
-            }
-            if let Some(msg) = T::on_error(&err) {
+        match self.state.writing {
+            Writing::Init if self.has_h2_prefix() => Err(Error::new_version_h2()),
+            Writing::Init if let Some(msg) = T::on_error(&err) => {
                 // Drop the cached headers so as to not trigger a debug
                 // assert in `write_head`...
                 self.state.cached_headers.take();
                 self.write_head(msg, None);
                 self.state.error = Some(err);
-                return Ok(());
+                Ok(())
             }
+            _ => Err(err),
         }
-
-        // fallback is pass the error back up
-        Err(err)
     }
 
     pub(super) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

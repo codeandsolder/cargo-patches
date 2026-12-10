@@ -35,24 +35,23 @@ pub mod datagram;
 use std::{
     future::{Future, poll_fn},
     marker::PhantomData,
+    mem::DropGuard,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError, atomic::Ordering},
     task::{Context, Poll, ready},
 };
 
 use bytes::Bytes;
-use futures_util::future::BoxFuture;
-use http::{Request, Response};
+use http::Request;
 use http_body::Body;
 use http3::error::Code;
 use tokio::sync::oneshot;
 
+use super::ResponseFuture;
 #[cfg(feature = "http3-datagram")]
 use crate::proto::http3::datagram::{Drive, Registry};
 use crate::{
     Error, Result,
-    body::Incoming,
-    dispatch::TrySendError,
     error::BoxError,
     proto::http3::{
         Http3Options,
@@ -63,14 +62,11 @@ use crate::{
     rt::{bounds::Http3ClientConnExec, quic},
 };
 
-/// The boxed request future a handle returns.
-type ExchangeFuture<B> = BoxFuture<'static, Result<Response<Incoming>, TrySendError<Request<B>>>>;
-
 /// Starts requests on the connection. Erasing the QUIC backend and executor
 /// here keeps handles at `SendRequest<B>`, like the HTTP/1 and HTTP/2 ones.
 trait Exchange<B>: Send {
     /// Starts a request with its reservation.
-    fn call(&mut self, request: Request<B>, reservation: Option<Active>) -> ExchangeFuture<B>;
+    fn call(&mut self, request: Request<B>, reservation: Option<Active>) -> ResponseFuture<B>;
 
     /// Clones the exchange for a cloned handle.
     fn clone_box(&self) -> Box<dyn Exchange<B>>;
@@ -130,12 +126,6 @@ pub struct Builder<E> {
     exec: E,
     options: Http3Options,
 }
-
-/// Closes the QUIC connection if the handshake is abandoned before the opener
-/// moves into the connection task.
-struct HandshakeGuard<O>(Option<O>)
-where
-    O: quic::OpenStreams<Bytes>;
 
 // ===== impl SendRequest =====
 
@@ -209,7 +199,7 @@ where
 {
     /// Sends a `Request` on the associated connection.
     ///
-    /// Returns a future that if successful, yields the `Response`.
+    /// Returns a [`ResponseFuture`] that yields the `Response` on success.
     /// The request progresses when the returned future is polled.
     ///
     /// # Errors
@@ -234,11 +224,7 @@ where
     /// `connect-udp` request is aborted instead: its send direction resets with
     /// `H3_REQUEST_CANCELLED` once the body ends or is dropped
     /// ([RFC 9298 §3.1](https://www.rfc-editor.org/rfc/rfc9298.html#section-3.1)).
-    #[allow(clippy::result_large_err)]
-    pub fn try_send_request(
-        &mut self,
-        request: Request<B>,
-    ) -> impl Future<Output = Result<Response<Incoming>, TrySendError<Request<B>>>> + use<B> {
+    pub fn try_send_request(&mut self, request: Request<B>) -> ResponseFuture<B> {
         // Reserve before returning the future so dropping the last sender
         // cannot close the connection before this request is polled.
         let reservation = (!self.shared.is_draining()).then(|| Active::reserve(&self.shared));
@@ -253,12 +239,14 @@ where
 
 impl<B, F> Exchange<B> for F
 where
-    F: FnMut(Request<B>, Option<Active>) -> ExchangeFuture<B> + Clone + Send + 'static,
+    F: FnMut(Request<B>, Option<Active>) -> ResponseFuture<B> + Clone + Send + 'static,
 {
-    fn call(&mut self, request: Request<B>, reservation: Option<Active>) -> ExchangeFuture<B> {
+    #[inline(always)]
+    fn call(&mut self, request: Request<B>, reservation: Option<Active>) -> ResponseFuture<B> {
         self(request, reservation)
     }
 
+    #[inline(always)]
     fn clone_box(&self) -> Box<dyn Exchange<B>> {
         Box::new(self.clone())
     }
@@ -377,7 +365,13 @@ impl<E> Builder<E> {
             ));
         }
 
-        let mut handshake_guard = HandshakeGuard(Some(quic.opener()));
+        let handshake_guard = DropGuard::new(quic.opener(), |mut opener| {
+            quic::OpenStreams::close(
+                &mut opener,
+                Code::H3_NO_ERROR.value(),
+                b"HTTP/3 handshake canceled",
+            );
+        });
         let mut builder = http3::client::builder();
         builder
             .max_field_section_size(opts.max_field_section_size)
@@ -401,14 +395,14 @@ impl<E> Builder<E> {
             .map_err(Error::new_h3)?;
 
         #[cfg(feature = "http3-datagram")]
-        let (registry, datagrams) = datagrams.map_or((None, None), |(r, d)| (Some(r), Some(d)));
+        let (registry, datagrams) = datagrams.unzip();
         let shared = Shared::new(
             opts.max_concurrent_requests,
             #[cfg(feature = "http3-datagram")]
             registry,
         );
 
-        let opener = handshake_guard.0.take().ok_or_else(Error::new_canceled)?;
+        let opener = DropGuard::dismiss(handshake_guard);
         let (done, completion) = oneshot::channel();
         let task = ConnTask::new(
             driver,
@@ -427,13 +421,13 @@ impl<E> Builder<E> {
             let shared = shared.clone();
             let exec = self.exec;
             Box::new(move |request, reservation| {
-                client::request::<Q, _, _>(
+                ResponseFuture::boxed(client::request::<Q, _, _>(
                     sender.clone(),
                     exec.clone(),
                     shared.clone(),
                     request,
                     reservation,
-                )
+                ))
             })
         };
 
@@ -508,19 +502,6 @@ where
                 .terminate(Error::new_canceled().with("HTTP/3 connection dropped"));
             let (code, reason) = self.shared.close_reason("client connection dropped");
             quic::OpenStreams::close(&mut self.opener, code.value(), reason.as_bytes());
-        }
-    }
-}
-
-// ===== impl HandshakeGuard =====
-
-impl<O> Drop for HandshakeGuard<O>
-where
-    O: quic::OpenStreams<Bytes>,
-{
-    fn drop(&mut self) {
-        if let Some(opener) = self.0.as_mut() {
-            opener.close(Code::H3_NO_ERROR.value(), b"HTTP/3 handshake canceled");
         }
     }
 }
