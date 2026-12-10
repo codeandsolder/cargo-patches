@@ -286,6 +286,28 @@
       "name": "vello_cpu",
       "version": "0.5.0",
       "patch": "patches/vello_cpu.patch"
+    },
+    {
+      "name": "vello",
+      "version": "0.12.1",
+      "patch": "patches/vello.patch"
+    },
+    {
+      "name": "glyphon",
+      "version": "0.12.0",
+      "patch": "patches/glyphon.patch"
+    },
+    {
+      "name": "wgpu-font-renderer",
+      "url": "https://github.com/ValentinRio/wgpu-font-renderer.git",
+      "branch": "main",
+      "rev": "831beb37d2a6fc5e366d4acb6d23876df367ed44",
+      "patch": "patches/wgpu-font-renderer.patch"
+    },
+    {
+      "name": "wgpu-profiler",
+      "version": "0.28.0",
+      "patch": "patches/wgpu-profiler.patch"
     }
   ],
   "axum-websocket": [

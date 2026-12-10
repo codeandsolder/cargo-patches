@@ -1,0 +1,85 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index bad6017..2a0d40f 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -103,7 +103,7 @@ version = "0.12.1"
+ optional = true
+ 
+ [dependencies.wgpu]
+-version = "30.0.0"
++version = "31.0.1"
+ features = [
+     "std",
+     "wgsl",
+@@ -113,6 +113,7 @@ default-features = false
+ 
+ [dependencies.wgpu-profiler]
+ version = "0.28.0"
++path = "../wgpu-profiler"
+ optional = true
+ 
+ [lints.clippy]
+diff --git a/src/util.rs b/src/util.rs
+index 37d7099..579c774 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -212,6 +212,7 @@ fn create_targets(width: u32, height: u32, device: &Device) -> (Texture, Texture
+         usage,
+         format: TextureFormat::Rgba8Unorm,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     });
+     let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+     (target_texture, target_view)
+diff --git a/src/wgpu_engine.rs b/src/wgpu_engine.rs
+index 6331e9a..ee669ea 100644
+--- a/src/wgpu_engine.rs
++++ b/src/wgpu_engine.rs
+@@ -443,6 +443,7 @@ impl WgpuEngine {
+                         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                         format,
+                         view_formats: &[],
++                        texture_binding_view_dimension: None,
+                     });
+                     let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                         label: None,
+@@ -453,6 +454,7 @@ impl WgpuEngine {
+                         base_mip_level: 0,
+                         base_array_layer: 0,
+                         array_layer_count: None,
++                        swizzle: wgpu::TextureComponentSwizzle::default(),
+                         format: Some(format),
+                     });
+                     queue.write_texture(
+@@ -981,6 +983,7 @@ impl BindMap {
+                     usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                     format,
+                     view_formats: &[],
++                    texture_binding_view_dimension: None,
+                 });
+                 let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                     label: None,
+@@ -991,6 +994,7 @@ impl BindMap {
+                     base_mip_level: 0,
+                     base_array_layer: 0,
+                     array_layer_count: None,
++                    swizzle: wgpu::TextureComponentSwizzle::default(),
+                     format: Some(proxy.format.to_wgpu()),
+                 });
+                 vacant.insert((texture, texture_view))
+@@ -1174,6 +1178,7 @@ impl<'a> TransientBindMap<'a> {
+                             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                             format,
+                             view_formats: &[],
++                            texture_binding_view_dimension: None,
+                         });
+                         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                             label: None,
+@@ -1184,6 +1189,7 @@ impl<'a> TransientBindMap<'a> {
+                             base_mip_level: 0,
+                             base_array_layer: 0,
+                             array_layer_count: None,
++                            swizzle: wgpu::TextureComponentSwizzle::default(),
+                             format: Some(proxy.format.to_wgpu()),
+                         });
+                         v.insert((texture, texture_view));
