@@ -1,8 +1,8 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index 7b31fcd..dbd1078 100644
+index 2d9564d0a3279348a816da40ddf4b57edda138df..5eb099a64c11d064c71966de20f07a3ca3e45f3b 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -133,6 +133,8 @@ pub use render::{
+@@ -135,6 +135,8 @@ pub use render::{
      WebGlRendererInitStatus, WebGlResourceKind, WebGlShaderInterfaceOperation,
      WebGlShaderProgramOperation, WebGlShaderStage, WebGlTextureBindings, WebGlTextureTarget,
  };
@@ -11,7 +11,7 @@ index 7b31fcd..dbd1078 100644
  #[cfg(feature = "wgpu")]
  pub use render::{
      RenderOptions, RenderTarget, RenderTargetConfig, Renderer, TextureBinding, TextureBindings,
-@@ -141,6 +143,8 @@ pub use render::{
+@@ -143,6 +145,8 @@ pub use render::{
  pub use render::{WebGlPendingProbe, WebGlProbeError, WebGlProbeOperation, WebGlProbeStatus};
  #[cfg(all(feature = "wgpu", feature = "probe"))]
  pub use render::{WgpuPendingProbe, WgpuProbeError, WgpuProbeStatus};
@@ -20,7 +20,7 @@ index 7b31fcd..dbd1078 100644
  pub use resources::Resources;
  pub use scene::{LayersConfig, MemorySettings, RenderSettings, Scene};
  #[cfg(feature = "text")]
-@@ -177,6 +181,9 @@ pub enum RenderError {
+@@ -179,6 +183,9 @@ pub enum RenderError {
      /// A glyph paint referenced an atlas entry that does not exist.
      #[error("Missing atlas entry for {0:?}")]
      MissingAtlasEntry(ImageId),
@@ -31,10 +31,10 @@ index 7b31fcd..dbd1078 100644
      #[error(transparent)]
      IntermediateTexture(#[from] IntermediateTextureError),
 diff --git a/src/render/common/scene_preparer.rs b/src/render/common/scene_preparer.rs
-index d261674..f92e8a4 100644
+index bc80e2521943e709e4e3e4eab32f9ae203d7e771..db22eff5a9f5a3afeb6a25b8ea9e238fecdfdcf5 100644
 --- a/src/render/common/scene_preparer.rs
 +++ b/src/render/common/scene_preparer.rs
-@@ -133,9 +133,7 @@ impl ScenePreparer {
+@@ -137,9 +137,7 @@ impl ScenePreparer {
                      ImageSource::ExternalTexture {
                          id, source_region, ..
                      } => encode_external_texture(*id, img, *source_region)?,
@@ -46,7 +46,7 @@ index d261674..f92e8a4 100644
                  EncodedPaint::Gradient(gradient) => {
                      let (gradient_start, gradient_width) =
 diff --git a/src/render/mod.rs b/src/render/mod.rs
-index 023f9b9..7f6570f 100644
+index 023f9b940f677f6f03abd3f4ab454e7dee0323ab..7f6570ffa53aa10e16742d8efc55d8372ca6aa11 100644
 --- a/src/render/mod.rs
 +++ b/src/render/mod.rs
 @@ -29,6 +29,8 @@ pub use webgl::{
@@ -59,7 +59,7 @@ index 023f9b9..7f6570f 100644
  pub use wgpu::{
      RenderOptions, RenderTarget, RenderTargetConfig, Renderer, TextureBinding, TextureBindings,
 diff --git a/src/render/wgpu/mod.rs b/src/render/wgpu/mod.rs
-index d8b3233..ebffa4b 100644
+index d8b323314804f0f82f611ed3289cb44bd190900c..ebffa4ba4015114faada70f615971a387cac6a70 100644
 --- a/src/render/wgpu/mod.rs
 +++ b/src/render/wgpu/mod.rs
 @@ -132,6 +132,55 @@ pub struct Renderer {
@@ -272,7 +272,7 @@ index d8b3233..ebffa4b 100644
      ///
      /// This renders the scene's content into the specified atlas layer, which can then
 diff --git a/src/resources.rs b/src/resources.rs
-index f48cbe2..c8abeb9 100644
+index 09269dec4860bb6f6486f2aa90f7d0f01f8a2ffe..b895d6962cc7500a45bba53381d258ede9b3111d 100644
 --- a/src/resources.rs
 +++ b/src/resources.rs
 @@ -22,7 +22,33 @@ pub struct Resources {
@@ -306,14 +306,14 @@ index f48cbe2..c8abeb9 100644
 +        })
 +    }
 +
-     pub(crate) fn new(glyph_atlas_config: AtlasConfig) -> Self {
-         Self {
-             image_cache: ImageCache::new_with_config(glyph_atlas_config),
+     pub(crate) fn new(
+         glyph_atlas_config: AtlasConfig,
+         #[cfg(feature = "text")] hint_cache_config: HintCacheConfig,
 diff --git a/src/scene.rs b/src/scene.rs
-index 758f24f..587a42c 100644
+index be49a9b2b782555a6aede170465b08ee8d996dcd..928e561063822c8b96f694f52e18cd727dcd0254 100644
 --- a/src/scene.rs
 +++ b/src/scene.rs
-@@ -320,6 +320,33 @@ impl Scene {
+@@ -337,6 +337,33 @@ impl Scene {
              .effective_paint_transform(self.transforms())
      }
  
@@ -348,7 +348,7 @@ index 758f24f..587a42c 100644
      ///
      /// For solid colors, this is a simple conversion. For gradients and images,
 diff --git a/src/text.rs b/src/text.rs
-index b1d190b..bb41b1a 100644
+index b1d190bd6f60c05dd5b2d71378d4669dd04e98f1..bb41b1a5ee0b89c2ed32a378932216e430671f46 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -52,7 +52,7 @@ impl GlyphAtlasResources {
