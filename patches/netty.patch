@@ -1,5 +1,83 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 009d17e..b075407 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -495,7 +495,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+ dependencies = [
+  "libc",
+- "windows-sys 0.61.2",
++ "windows-sys 0.52.0",
+ ]
+ 
+ [[package]]
+@@ -777,7 +777,6 @@ dependencies = [
+ [[package]]
+ name = "http2"
+ version = "0.5.20"
+-source = "git+https://github.com/0x676e67/http2?rev=3219d38910c22105ea7fc5464696f26589432e9c#3219d38910c22105ea7fc5464696f26589432e9c"
+ dependencies = [
+  "atomic-waker",
+  "bytes",
+@@ -1254,12 +1253,12 @@ dependencies = [
+  "quinn-udp 0.6.2",
+  "rustc-hash",
+  "rustls",
+- "socket2 0.6.5",
++ "socket2 0.5.10",
+  "thiserror 2.0.18",
+  "tokio",
+  "tracing",
+  "web-time",
+- "windows-sys 0.61.2",
++ "windows-sys 0.52.0",
+ ]
+ 
+ [[package]]
+@@ -1298,7 +1297,7 @@ dependencies = [
+  "quinn-udp 0.5.15",
+  "rustc-hash",
+  "rustls",
+- "socket2 0.6.5",
++ "socket2 0.5.10",
+  "thiserror 2.0.18",
+  "tokio",
+  "tracing",
+@@ -1336,9 +1335,9 @@ dependencies = [
+  "cfg_aliases",
+  "libc",
+  "once_cell",
+- "socket2 0.6.5",
++ "socket2 0.5.10",
+  "tracing",
+- "windows-sys 0.61.2",
++ "windows-sys 0.52.0",
+ ]
+ 
+ [[package]]
+@@ -1349,9 +1348,9 @@ checksum = "3ca72c3f2792761ab5fa848490694cbc728c7f659669ed4320c4c79c12150966"
+ dependencies = [
+  "cfg_aliases",
+  "libc",
+- "socket2 0.6.5",
++ "socket2 0.5.10",
+  "tracing",
+- "windows-sys 0.61.2",
++ "windows-sys 0.52.0",
+ ]
+ 
+ [[package]]
+@@ -1477,7 +1476,7 @@ dependencies = [
+  "errno",
+  "libc",
+  "linux-raw-sys",
+- "windows-sys 0.61.2",
++ "windows-sys 0.52.0",
+ ]
+ 
+ [[package]]
 diff --git a/Cargo.toml b/Cargo.toml
-index bc4d5bf..b089556 100644
+index bc4d5bf..2e3a7ff 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -58,7 +58,7 @@ tokio-util = { version = "0.7.18", default-features = false, features = ["io"] }
@@ -11,6 +89,19 @@ index bc4d5bf..b089556 100644
  http3 = { version = "0.2.0", features = ["unstable"], optional = true }
  http3-datagram = { version = "0.2.0", optional = true }
  http-body-util = { version = "0.1.3", optional = true }
+@@ -150,12 +150,3 @@ incremental = false
+ # Remove once an http3 release includes the connection-wide pseudo-header order, the
+ # SETTINGS value checks and RFC 9218 PRIORITY_UPDATE.
+ http3 = { git = "https://github.com/0x676e67/http3", rev = "96443870515f1e3e3189771c3442576db18226ed" }
+-# Remove once an http2 release includes `Connection::extended_connect_protocol`, ignores
+-# content-length on 1xx responses and on 2xx responses to CONNECT, adds the preface PING and
+-# its timeout, custom PING payloads, read activity, client GOAWAY,
+-# `Builder::headers_priority`, the DATA and header frame caps and one frame per write, keeps
+-# reading while control frames or a GOAWAY wait to be written, limits only consecutive empty
+-# DATA frames, keeps an error GOAWAY reason when closing on idle, preserves received
+-# END_STREAM across stream resets, and adds
+-# `Connection::has_streams` and `Builder::max_write_buffer_size`.
+-http2 = { git = "https://github.com/0x676e67/http2", rev = "3219d38910c22105ea7fc5464696f26589432e9c" }
 diff --git a/src/conn/http2.rs b/src/conn/http2.rs
 index 41f416c..6c01b54 100644
 --- a/src/conn/http2.rs
@@ -136,3 +227,115 @@ index 4669bc9..2043169 100644
          }
      }
  
+diff --git a/tests/client.rs b/tests/client.rs
+index d32d639..966ccf9 100644
+--- a/tests/client.rs
++++ b/tests/client.rs
+@@ -5236,6 +5236,107 @@ mod conn {
+         assert!(error.is_user());
+     }
+ 
++    #[cfg(feature = "http2")]
++    #[tokio::test]
++    async fn http2_wire_observation_survives_reused_connection() {
++        tokio::time::timeout(Duration::from_secs(10), async {
++            for before_ack in [false, true] {
++                let (client_io, server_io, _) = setup_duplex_test_server();
++                let (local_tx, local_rx) = oneshot::channel();
++                let (done_tx, done_rx) = oneshot::channel();
++                let server = tokio::spawn(async move {
++                    let (mut rd, mut wr) = tokio::io::split(server_io);
++                    let mut preface = [0; 24];
++                    rd.read_exact(&mut preface).await.unwrap();
++                    assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
++                    let (kind, flags, stream, local) = read_frame(&mut rd).await;
++                    assert_eq!((kind, flags, stream), (FRAME_SETTINGS, 0, 0));
++                    local_tx.send(local).unwrap();
++                    // Repeated HEADER_TABLE_SIZE entries plus an unknown ID.
++                    let settings = [
++                        0, 1, 0, 0, 0, 100, 0xfa, 0xce, 0, 0, 0, 42, 0, 1, 0, 0, 0x10, 0,
++                    ];
++                    write_frame(&mut wr, FRAME_SETTINGS, 0, 0, &settings).await;
++                    if before_ack {
++                        write_frame(&mut wr, FRAME_WINDOW_UPDATE, 0, 0, &1234u32.to_be_bytes())
++                            .await;
++                    }
++                    write_frame(&mut wr, FRAME_SETTINGS, 1, 0, &[]).await;
++                    if !before_ack {
++                        write_frame(&mut wr, FRAME_WINDOW_UPDATE, 0, 0, &1234u32.to_be_bytes())
++                            .await;
++                    }
++                    for i in [1, 3] {
++                        loop {
++                            let (kind, _, stream, _) = read_frame(&mut rd).await;
++                            if kind == FRAME_HEADERS {
++                                assert_eq!(stream, i);
++                                break;
++                            }
++                        }
++                        if i == 3 {
++                            // Subsequent SETTINGS and window updates cannot overwrite the preface.
++                            write_frame(&mut wr, FRAME_SETTINGS, 0, 0, &[0, 1, 0, 0, 0, 200]).await;
++                            write_frame(&mut wr, FRAME_WINDOW_UPDATE, 0, 0, &4321u32.to_be_bytes())
++                                .await;
++                        }
++                        write_frame(&mut wr, FRAME_HEADERS, 0x5, i, &[0x88]).await;
++                    }
++                    done_rx.await.unwrap();
++                });
++                let (mut client, conn) = conn::http2::Builder::new(rt::TokioExecutor::new())
++                    .handshake::<_, Empty<Bytes>>(client_io)
++                    .await
++                    .unwrap();
++                let connection = tokio::spawn(conn);
++                let wire_local = local_rx.await.unwrap();
++                let local: Vec<_> = wire_local
++                    .chunks_exact(6)
++                    .map(|p| {
++                        (
++                            u16::from_be_bytes([p[0], p[1]]),
++                            u32::from_be_bytes(p[2..6].try_into().unwrap()),
++                        )
++                    })
++                    .collect();
++                for _ in 0..2 {
++                    let response = client
++                        .try_send_request(
++                            Request::get("https://localhost/")
++                                .body(Empty::new())
++                                .unwrap(),
++                        )
++                        .await
++                        .unwrap();
++                    assert_eq!(response.status(), StatusCode::OK);
++                    response.into_body().collect().await.unwrap();
++                    let snapshot = loop {
++                        let snapshot = client.http2_observation();
++                        if snapshot.peer_settings_ack_received
++                            && snapshot.first_connection_window_update.is_some()
++                        {
++                            break snapshot;
++                        }
++                        tokio::task::yield_now().await;
++                    };
++                    assert_eq!(snapshot.local_settings, local);
++                    assert!(snapshot.peer_settings_received);
++                    assert_eq!(snapshot.peer_settings, [(1, 100), (0xface, 42), (1, 4096)]);
++                    assert_eq!(
++                        snapshot.first_connection_window_update,
++                        Some((1234, before_ack))
++                    );
++                }
++                done_tx.send(()).unwrap();
++                server.await.unwrap();
++                drop(client);
++                connection.abort();
++            }
++        })
++        .await
++        .expect("wire observation test timed out");
++    }
++
+     #[cfg(feature = "http2")]
+     #[tokio::test]
+     async fn http2_preface_ping() {
