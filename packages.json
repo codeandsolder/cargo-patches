@@ -88,7 +88,7 @@
     },
     {
       "name": "skia-bindings",
-      "version": "0.153.3",
+      "version": "0.158.0",
       "patch": "patches/skia-bindings.patch"
     }
   ],
