@@ -1,0 +1,73 @@
+[package]
+name = "wgpu-font-renderer"
+version = "1.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "GPU-Centered Font Rendering crate"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ValentinRio/wgpu-font-renderer"
+readme = "README.md"
+keywords = ["wgpu", "font", "text", "rendering", "gpu"]
+categories = ["graphics", "rendering"]
+
+[workspace]
+members = ["benches/vs-glyphon"]
+default-members = ["."]
+resolver = "2"
+
+[features]
+unstable-internals = []
+
+[dependencies]
+# Only the shader front end. The application picks the backends on its own `wgpu` dependency.
+wgpu = { version = "31.0.1", default-features = false, features = ["wgsl"] }
+# Capped by swash, which accepts skrifa up to 0.44; a newer skrifa would put two copies in the tree.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+# Shaping and text analysis only; `scale` and `render` are unused.
+swash = { version = "0.2.10", default-features = false, features = ["std"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+etagere = "0.3.0"
+
+[dev-dependencies]
+winit = "0.30"
+# Backends for the tests, the benchmark and the example.
+wgpu = { version = "31.0.1" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = "1.0"
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement"] }
+console_error_panic_hook = "0.1"
+
+[[bench]]
+name = "shader"
+harness = false
+required-features = ["unstable-internals"]
+
+[[test]]
+name = "shader_pipeline"
+required-features = ["unstable-internals"]
+
+[[test]]
+name = "lcd_pipeline"
+required-features = ["unstable-internals"]
+
+[[test]]
+name = "text_pipeline"
+required-features = ["unstable-internals"]
+
+[[test]]
+name = "analytic_coverage"
+required-features = ["unstable-internals"]
+
+[[test]]
+name = "benchmark_helpers"
+required-features = ["unstable-internals"]
+
+[[test]]
+name = "input_robustness"
+required-features = ["unstable-internals"]

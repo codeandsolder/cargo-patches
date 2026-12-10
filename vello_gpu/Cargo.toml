@@ -157,7 +157,7 @@ features = [
 optional = true
 
 [dependencies.wgpu]
-version = "30.0.0"
+version = "31.0.1"
 features = [
     "std",
     "wgsl",

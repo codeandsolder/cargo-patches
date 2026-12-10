@@ -70,6 +70,31 @@
       "version": "0.5.0",
       "checksum": "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5",
       "patch": "patches/vello_cpu.patch"
+    },
+    {
+      "name": "vello",
+      "version": "0.12.1",
+      "checksum": "84afccdc4b167bcaceb71833070c7429d6903773bab2d05735506efdff77152d",
+      "patch": "patches/vello.patch"
+    },
+    {
+      "name": "glyphon",
+      "version": "0.12.0",
+      "checksum": "faea0bba2b305a172098adfc17f1a34a30282361903957da8c7a51049b4fae7b",
+      "patch": "patches/glyphon.patch"
+    },
+    {
+      "name": "wgpu-font-renderer",
+      "url": "https://github.com/ValentinRio/wgpu-font-renderer.git",
+      "branch": "main",
+      "rev": "831beb37d2a6fc5e366d4acb6d23876df367ed44",
+      "patch": "patches/wgpu-font-renderer.patch"
+    },
+    {
+      "name": "wgpu-profiler",
+      "version": "0.28.0",
+      "checksum": "a15a635a2a2ec0b9787589f17dbbffaa7960e779bcf0348a67f73c3e7665f9eb",
+      "patch": "patches/wgpu-profiler.patch"
     }
   ]
 }

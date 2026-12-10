@@ -246,6 +246,7 @@ pub(crate) fn create_texture(device: &wgpu::Device, width: u32, height: u32) -> 
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
