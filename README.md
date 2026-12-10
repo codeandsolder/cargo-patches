@@ -61,6 +61,14 @@ subpixel placement, retained-scene isolation, and leased glyph residency on a
 working WGPU adapter (Mesa Vulkan is sufficient). The atlas is populated on
 first use; fixed-cell consumers can pin just their required glyph subset.
 
+The WGPU 31 migration temporarily ports Vello, Vello GPU, Glyphon, the font
+renderer and Vello’s optional WGPU profiler together. Texture binding dimensions
+are inferred except for explicitly array-bound resources, including one-layer
+atlases; full view descriptors preserve identity component swizzles. Both Vello
+adapters and the comparison renderers resolve one WGPU major, including the
+optional profiler. The temporary source patches can be retired independently
+when their upstream releases adopt WGPU 31.
+
 The Wayland modernization family also patches ui-events-winit 0.3.0 to
 stop implicitly enabling Winit's default features. Event conversion must not
 select the application windowing backends or a client-side decoration engine;
