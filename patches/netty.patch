@@ -166,19 +166,24 @@ index 41f416c..6c01b54 100644
              Connection {
                  inner: (PhantomData, h2),
 diff --git a/src/proto/http2/client.rs b/src/proto/http2/client.rs
-index 4669bc9..2043169 100644
+index 4669bc9..284ffd1 100644
 --- a/src/proto/http2/client.rs
 +++ b/src/proto/http2/client.rs
-@@ -198,6 +198,8 @@ where
-             *this.pending_window = None;
-             poll = Pin::new(&mut this.conn).poll(cx);
+@@ -282,10 +282,10 @@ where
+     T: AsyncRead + AsyncWrite + Unpin,
+ {
+     #[inline]
+-    fn extended_connect_protocol(&self) -> Option<bool> {
++    fn connection(&self) -> &Connection<T, SendBuf<B::Data>> {
+         match &self.conn {
+-            Either::Left(conn) => conn.conn.extended_connect_protocol(),
+-            Either::Right(conn) => conn.extended_connect_protocol(),
++            Either::Left(conn) => &conn.conn,
++            Either::Right(conn) => conn,
          }
-+        // Update the shared snapshot after incoming HTTP/2 frames were processed.
-+        this.peer.update_http2_observation(&this.conn);
-         // Any bytes count as read activity for keep-alive, including control
-         // frames the connection handles itself.
-         if this.conn.take_read_activity() {
-@@ -354,6 +356,7 @@ pub(crate) struct PeerSettings {
+     }
+ }
+@@ -354,6 +354,7 @@ pub(crate) struct PeerSettings {
      waker: AtomicWaker,
      parked: AtomicBool,
      conn_waker: AtomicWaker,
@@ -186,7 +191,7 @@ index 4669bc9..2043169 100644
  }
  
  // ===== impl PeerSettings =====
-@@ -369,6 +372,40 @@ impl PeerSettings {
+@@ -369,6 +370,40 @@ impl PeerSettings {
              waker: AtomicWaker::new(),
              parked: AtomicBool::new(false),
              conn_waker: AtomicWaker::new(),
@@ -227,11 +232,26 @@ index 4669bc9..2043169 100644
          }
      }
  
+@@ -673,9 +708,13 @@ where
+         if let Some(mut conn) = this.conn.as_mut().as_pin_mut() {
+             let finished = conn.as_mut().poll(cx).is_ready();
+ 
++            // Publish observations on both connection paths, including the final poll.
++            let connection = conn.connection();
++            this.peer.update_http2_observation(connection);
++
+             // The driver applies the server's SETTINGS while polled, possibly in its final poll;
+             // this task is the only writer, so only changes are published.
+-            if let Some(enabled) = conn.extended_connect_protocol()
++            if let Some(enabled) = connection.extended_connect_protocol()
+                 && this.peer.extended_connect() != Some(enabled)
+             {
+                 this.peer.publish(enabled);
 diff --git a/tests/client.rs b/tests/client.rs
-index d32d639..966ccf9 100644
+index d32d639..e9ffcae 100644
 --- a/tests/client.rs
 +++ b/tests/client.rs
-@@ -5236,6 +5236,107 @@ mod conn {
+@@ -5236,6 +5236,110 @@ mod conn {
          assert!(error.is_user());
      }
  
@@ -239,7 +259,9 @@ index d32d639..966ccf9 100644
 +    #[tokio::test]
 +    async fn http2_wire_observation_survives_reused_connection() {
 +        tokio::time::timeout(Duration::from_secs(10), async {
-+            for before_ack in [false, true] {
++            for (keep_alive, before_ack) in
++                [(false, false), (false, true), (true, false), (true, true)]
++            {
 +                let (client_io, server_io, _) = setup_duplex_test_server();
 +                let (local_tx, local_rx) = oneshot::channel();
 +                let (done_tx, done_rx) = oneshot::channel();
@@ -283,7 +305,15 @@ index d32d639..966ccf9 100644
 +                    }
 +                    done_rx.await.unwrap();
 +                });
-+                let (mut client, conn) = conn::http2::Builder::new(rt::TokioExecutor::new())
++                let mut builder = conn::http2::Builder::new(rt::TokioExecutor::new());
++                if keep_alive {
++                    builder = builder.timer(rt::TokioTimer::new()).options(
++                        Http2Options::builder()
++                            .keep_alive_interval(Duration::from_secs(60))
++                            .build(),
++                    );
++                }
++                let (mut client, conn) = builder
 +                    .handshake::<_, Empty<Bytes>>(client_io)
 +                    .await
 +                    .unwrap();
@@ -309,15 +339,8 @@ index d32d639..966ccf9 100644
 +                        .unwrap();
 +                    assert_eq!(response.status(), StatusCode::OK);
 +                    response.into_body().collect().await.unwrap();
-+                    let snapshot = loop {
-+                        let snapshot = client.http2_observation();
-+                        if snapshot.peer_settings_ack_received
-+                            && snapshot.first_connection_window_update.is_some()
-+                        {
-+                            break snapshot;
-+                        }
-+                        tokio::task::yield_now().await;
-+                    };
++                    let snapshot = client.http2_observation();
++                    assert!(snapshot.peer_settings_ack_received);
 +                    assert_eq!(snapshot.local_settings, local);
 +                    assert!(snapshot.peer_settings_received);
 +                    assert_eq!(snapshot.peer_settings, [(1, 100), (0xface, 42), (1, 4096)]);
