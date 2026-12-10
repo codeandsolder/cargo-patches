@@ -1,9 +1,9 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index aabe121..8278c3f 100644
+index c483ebe..663f554 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -50,7 +50,7 @@ pollster = "1.0.3"
- usvg = { default-features = false, features = ["svgz", "text"], version = "0.50.0" }
+ usvg = { default-features = false, features = ["fontdb", "svgz", "text"], version = "0.51.0" }
  vello_common = { default-features = false, version = "0.5.0" }
  vello_gpu = { default-features = false, version = "0.5.0" }
 -wgpu = { default-features = false, version = "30.0.2" }
@@ -443,7 +443,7 @@ index a103f43..c200f66 100644
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
          let mut source = &scene;
 diff --git a/imaging_vello_hybrid/src/scene_sink.rs b/imaging_vello_hybrid/src/scene_sink.rs
-index 220480c..9babc40 100644
+index 5922d28..9babc40 100644
 --- a/imaging_vello_hybrid/src/scene_sink.rs
 +++ b/imaging_vello_hybrid/src/scene_sink.rs
 @@ -15,6 +15,7 @@ use imaging::{
@@ -540,7 +540,7 @@ index 220480c..9babc40 100644
      }
  
      fn geometry_to_path(&self, geom: GeometryRef<'_>) -> kurbo::BezPath {
-@@ -369,24 +390,70 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -369,23 +390,70 @@ impl<'a> VelloHybridSceneSink<'a> {
              self.set_error_once(Error::UnsupportedGlyphBlend);
              return;
          }
@@ -612,9 +612,8 @@ index 220480c..9babc40 100644
 -        self.scene.set_blend_mode(glyph_run.composite.blend);
 +        self.scene.set_blend_mode(blend);
          self.scene.set_paint(paint);
--        // TODO: Revisit this allocation. `PaintSink` currently gives us a
--        // one-shot iterator, while glifo's glyph builders need a cloneable
--        // glyph source.
+-        // Buffer the one-shot `PaintSink` iterator so Glifo can clone a slice
+-        // iterator without copying the glyph buffer.
 -        let glyphs = glyphs
 -            .map(|glyph| VelloGlyph {
 -                id: glyph.id,
@@ -625,7 +624,7 @@ index 220480c..9babc40 100644
  
          match glyph_run.style {
              Style::Fill(fill) => self.scene.set_fill_rule(*fill),
-@@ -397,6 +464,10 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -396,6 +464,10 @@ impl<'a> VelloHybridSceneSink<'a> {
                  let builder = self
                      .scene
                      .glyph_run(resources, glyph_run.font)
@@ -636,23 +635,23 @@ index 220480c..9babc40 100644
                      .font_size(glyph_run.font_size)
                      .font_embolden(glifo::FontEmbolden::new(kurbo::Diagonal2::new(
                          glyph_run.font_embolden.x,
-@@ -410,8 +481,8 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -409,8 +481,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                      builder
                  };
                  match glyph_run.style {
--                    Style::Fill(_) => builder.fill_glyphs(glyphs.into_iter()),
--                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.into_iter()),
+-                    Style::Fill(_) => builder.fill_glyphs(glyphs.iter().copied()),
+-                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
 +                    Style::Fill(_) => builder.fill_glyphs(glyphs),
 +                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
                  }
              }
              SceneSinkResources::Owned(cache) => {
-@@ -437,8 +508,8 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -436,8 +508,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                      builder
                  };
                  match glyph_run.style {
--                    Style::Fill(_) => builder.fill_glyphs(glyphs.into_iter()),
--                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.into_iter()),
+-                    Style::Fill(_) => builder.fill_glyphs(glyphs.iter().copied()),
+-                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
 +                    Style::Fill(_) => builder.fill_glyphs(glyphs),
 +                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
                  }
