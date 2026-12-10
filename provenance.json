@@ -3,8 +3,8 @@
   "packages": [
     {
       "name": "brush-parser",
-      "version": "0.4.0",
-      "checksum": "9f64b19efc02f0dd6cac1d462e20a1098f425f09cb13624efbb1b7d63f061735",
+      "version": "0.5.0",
+      "checksum": "e2e186b26e0873145bf13e6b922ee3a87851ab73bc00388989fe8982b1de86e6",
       "patch": "patches/brush-parser.patch"
     }
   ]
