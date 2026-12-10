@@ -16,7 +16,7 @@ imaging_vello = { path = "../staging/imaging/imaging_vello" }
 vello = { path = "../staging/vello", features = ["wgpu-profiler"] }
 glyphon = { path = "../staging/glyphon" }
 wgpu-font-renderer = { path = "../staging/wgpu-font-renderer" }
-sluggrs_skylines = "=0.3.7"
+sluggrs_skylines = "=0.3.6"
 [[test]]
 name = "glyph_atlas"
 path = "../staging/imaging/imaging_vello_hybrid/tests/glyph_atlas.rs"
