@@ -69,6 +69,9 @@ impl Configuration {
             if features.graphite() {
                 sources.push("src/graphite.cpp".into());
             }
+            if features[feature::WGPU] {
+                sources.push("src/wgpu.cpp".into());
+            }
             if features[feature::TEXTLAYOUT] {
                 sources.extend(vec!["src/shaper.cpp".into(), "src/paragraph.cpp".into()]);
             }
@@ -217,6 +220,26 @@ pub fn generate_bindings(
 
     bindgen_args.push(format!("-I{}", include_path.display()));
     cc_build.include(include_path);
+
+    #[cfg(feature = "wgpu")]
+    {
+        use crate::build_support::dawn;
+
+        let dawn_include_dir = dawn::include_dir();
+        cargo::rerun_if_file_changed(&dawn_include_dir);
+        bindgen_args.push(format!("-I{}", dawn_include_dir.display()));
+        cc_build.include(dawn_include_dir);
+        dawn::add_backend_sources(&mut cc_build, &build.skia_source_dir);
+
+        // The WebGPU C layer: handles, descriptors, enums, flag constants, and the function
+        // pointer types (`WGPUProc*`) that `skia-wgpu` checks its exported functions against.
+        // Dawn's C++ wrapper classes (`wgpu::*`) stay on the C++ side.
+        builder = builder
+            .allowlist_type("WGPU.*")
+            .allowlist_var("WGPU.*")
+            .blocklist_type("wgpu::.*")
+            .opaque_type("skgpu::graphite::DawnBackendContext");
+    }
 
     for (name, value) in &build.definitions {
         match value {
@@ -483,6 +506,13 @@ const OPAQUE_TYPES: &[&str] = &[
     // LLVM21
     "std::basic_string.*",
     "std::__tree.*",
+    // clang 21 / libc++ with __rebind_alloc in __hash_table
+    // <https://github.com/rust-skia/rust-skia/issues/1331>
+    // With bindgen >= 0.73.2 the `__rebind_alloc` alias template is rendered
+    // as a valid generic alias (`pub type std___rebind_alloc<_Traits> = _Traits;`)
+    // and no blocklist entry is needed for it — verify before removing these.
+    "std::__rebind_alloc.*",
+    "std::__hash_table.*",
     // libstdc++ 10 on Linux (since m143, c++20)
     "std::strong_ordering",
     // skottie internal types with layout issues
@@ -498,6 +528,9 @@ const OPAQUE_TYPES: &[&str] = &[
     "std::unordered_map.*",
     // Graphite types that expose std::unordered_set in public fields
     "skgpu::graphite::Recording",
+    // SkMesh.h: std::vector and STArray fields, only used through pointers.
+    "SkMeshSpecification",
+    "SkMesh",
 ];
 
 const BLOCKLISTED_TYPES: &[&str] = &[
@@ -640,6 +673,8 @@ const ENUM_REWRITES: &[EnumEntry] = &[
     // SkImage_*
     ("BitDepth", rewrite::k_xxx),
     ("CachingHint", rewrite::k_xxx_name),
+    ("RescaleGamma", rewrite::k_xxx),
+    ("RescaleMode", rewrite::k_xxx),
     ("SkTextureCompressionType", rewrite::k_xxx),
     // SkImageFilter_MapDirection
     ("MapDirection", rewrite::k_xxx_name),

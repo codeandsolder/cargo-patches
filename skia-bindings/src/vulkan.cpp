@@ -132,6 +132,11 @@ extern "C" void C_VulkanBackendContext_setMaxAPIVersion(skgpu::VulkanBackendCont
     self->fMaxAPIVersion = maxAPIVersion;
 }
 
+extern "C" void C_VulkanBackendContext_setDeviceFeatures2(
+    skgpu::VulkanBackendContext *self, const VkPhysicalDeviceFeatures2 *deviceFeatures2) {
+    self->fDeviceFeatures2 = deviceFeatures2;
+}
+
 //
 // VulkanTypes.h
 //
@@ -180,8 +185,10 @@ extern "C" GrDirectContext* C_GrDirectContexts_MakeVulkan(
 
 extern "C" SkContext* C_SkContexts_MakeGaneshVulkan(
     const skgpu::VulkanBackendContext* backendContext,
-    const SkContextOptions* options) {
-    return SkContexts::MakeGanesh(*backendContext, *options).release();
+    const SkContextOptions* contextOptions,
+    const GrContextOptions* grOptions) {
+    return SkContexts::MakeGanesh(
+        *backendContext, *contextOptions, grOptions ? *grOptions : GrContextOptions()).release();
 }
 #endif
 

@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 name = "skia-bindings"
-version = "0.153.3"
+version = "0.158.0"
 authors = [
     "LongYinan <lynweklm@gmail.com>",
     "Armin Sander <armin@replicator.org>",
@@ -56,7 +56,10 @@ license = "MIT"
 repository = "https://github.com/rust-skia/rust-skia"
 
 [package.metadata]
-skia = "m153-0.101.2"
+skia = "m158.4"
+dawn = "1716e88cc9e58398fab5d4473f7f2e858667b677"
+jinja2 = "c3027d884967773057bf74b957e3fea87e5df4d7"
+markupsafe = "4256084ae14175d38a3ff7d739dca83ae49ccec6"
 
 [features]
 binary-cache = [
@@ -98,6 +101,7 @@ webp = [
 ]
 webp-decode = []
 webp-encode = []
+wgpu = ["graphite"]
 x11 = []
 
 [lib]
@@ -115,7 +119,7 @@ features = ["with_simd"]
 optional = true
 
 [dev-dependencies.bindgen]
-version = "0.72.0"
+version = "0.73.2"
 
 [dev-dependencies.cc]
 version = "1.1.28"
@@ -144,7 +148,7 @@ version = "0.4.45"
 version = "1.0.3"
 
 [build-dependencies.bindgen]
-version = "0.72.0"
+version = "0.73.2"
 
 [build-dependencies.cc]
 version = "1.1.28"

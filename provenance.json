@@ -15,8 +15,8 @@
     },
     {
       "name": "skia-bindings",
-      "version": "0.153.3",
-      "checksum": "eb325787c91b3f6c34a7c6f2b8a2297b20292d733ca53a08c233e5028aec49af",
+      "version": "0.158.0",
+      "checksum": "ef0a6f4afb483894229eb0686341c64b0d34a28cc34cbcca9c4b2060c204dfda",
       "patch": "patches/skia-bindings.patch"
     }
   ]
