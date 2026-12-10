@@ -5,8 +5,8 @@ CI checks every queue on pull requests, then imports and publishes changed famil
 Generated branches are machine-owned, fast-forward only, and each changed snapshot receives a new immutable family tag. Never edit generated branches or move tags.
 
 Packages requiring the same Cargo type identity belong in one family snapshot. Netty's sibling HTTP/2 path dependency therefore resolves to the same Git source as Wreq's direct HTTP/2 dependency.
-Library dependencies that require coordinated package identities use explicit family tags, not main, and group all references to the same family in one Renovate PR. Renovate's default Git SHA tracking targets the default branch and is unsuitable here; use native Cargo tag updates with a family-specific versionCompatibility filter (preserves the full tag). Use the shared preset `github>codeandsolder/cargo-patches:renovate-consumer`. Utility tags are intentionally not updated independently, because the utility pins Wreq and must share its native TLS provider. Consumer CI must validate builds and tests before adopting a tag. CI validates source import, exact patch application and Cargo manifest discovery; families with a checked workspace in `validation/<family>` also run their native or semantic regression gate against the actual staged sources. Validation workspaces never enter the generated branch; the consumer integration gate remains mandatory.
-External upstream revision changes require reviewed updates and the fleet's 72-hour observation policy. The initial queues use the exact historical vendored bases. No automatic unreviewed upstream bump is enabled.
+Library dependencies that require coordinated package identities use explicit family tags, not main, and group all references to the same family in one Renovate PR. Renovate's default Git SHA tracking targets the default branch and is unsuitable here; use native Cargo tag updates with a family-specific versionCompatibility filter (preserves the full tag). Use the shared preset `github>codeandsolder/cargo-patches:renovate-consumer`. Historical utility tags are intentionally not updated independently; active utility development belongs in codeandsolder/wreq-util-exp. Consumer CI must validate builds and tests before adopting a tag. CI validates source import, exact patch application and Cargo manifest discovery; families with a checked workspace in `validation/<family>` also run their native or semantic regression gate against the actual staged sources. Validation workspaces never enter the generated branch; the consumer integration gate remains mandatory.
+Renovate tracks exact registry versions and Git branch/revision pairs in the source recipes. The import obtains the SHA-256 from the authoritative Cargo sparse index and checks the archive against it; the resolved checksum is recorded in publication provenance. The shared release-age gate checks new registry source versions against the baseline inventory, including OSV exceptions. Patch application and family tests must pass before any automated update can merge.
 
 ## Workspace-root patch overrides
 
@@ -16,32 +16,10 @@ Example:
 
 ```toml
 [patch.crates-io]
-surrealdb-diskann = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/surrealdb-diskann" }
+compression-codecs = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/compression-backend" }
 ```
 
-## Reqsign native signing family
-
-The `reqsign-crypto` queue contains the exact registry versions of Reqsign core,
-Azure Storage and Google used by sccache. It replaces their RustCrypto RSA
-signing with btls-fast while preserving RS256, JWT header/claim shapes and
-Google's uppercase hexadecimal signed-URL signatures. It shares the native
-RSA key loader and signing primitive; the full native family must be patched
-together because the core signer now accepts a btls key. This queue targets
-native consumers; it is not a WASM replacement. The explicit btls revision must
-match the consumer's Wreq and other btls dependencies. Update the family pin and
-consumer together when changing btls. Do not manually edit the generated branch.
-
-The pure Rust SHA/HMAC helpers are retained; they are also used for non-RSA
-request signing and the consumer still needs hashing for other operations.
-
-Explicit `exclude_files` entries omit identified upstream files that are not
-required for the published package. Each entry specifies a package-relative
-path and SHA-256 of the exact upstream file. Import and publication both verify
-the file before removing it, so an upstream change requires review. Reqsign
-Google's unused testbucket credential fixture is omitted; no push-protection
-exception is needed.
-
-The Reqsign validation workspace pins the original test-helper dependency versions to retain one patched core identity. It links all three provider library test binaries with the static BTLS runtime, inspects native dependencies, and runs JWT/signing regressions before publication. Update its lock alongside any family dependency pin change.
+Retired families are removed from the source recipes and no longer published or maintained. Existing immutable publication tags and their generated snapshots remain intact.
 
 ## OAR OCR feature ownership
 
@@ -83,6 +61,14 @@ subpixel placement, retained-scene isolation, and leased glyph residency on a
 working WGPU adapter (Mesa Vulkan is sufficient). The atlas is populated on
 first use; fixed-cell consumers can pin just their required glyph subset.
 
+The WGPU 31 migration temporarily ports Vello, Vello GPU, Glyphon, the font
+renderer and Vello’s optional WGPU profiler together. Texture binding dimensions
+are inferred except for explicitly array-bound resources, including one-layer
+atlases; full view descriptors preserve identity component swizzles. Both Vello
+adapters and the comparison renderers resolve one WGPU major, including the
+optional profiler. The temporary source patches can be retired independently
+when their upstream releases adopt WGPU 31.
+
 The Wayland modernization family also patches ui-events-winit 0.3.0 to
 stop implicitly enabling Winit's default features. Event conversion must not
 select the application windowing backends or a client-side decoration engine;
@@ -113,7 +99,7 @@ previous value. Do not mix absolute observations with local increments or
 local counter flushes. Both floating-point and integer counters are covered
 by the family validation, with and without protobuf.
 
-## Linux IPMI and clock dependency ownership
+## Linux IPMI transport ownership
 
 The `ipmi-transports` family implements its local Linux file transport using
 Rustix poll and typed ioctls instead of Nix. The raw UAPI message layouts use
@@ -129,23 +115,27 @@ fallible and cycle-safe; the independent cursor permits interleaved sensor
 reads and per-command deadlines. Sensor commands retain the owner logical
 unit rather than always selecting LUN zero.
 
-The `rtime-clock` family makes the clock-control backends optional through
-`clock-backends` (enabled by default). Consumers needing only `adjtime` and
-`adjtimex` can disable default features, retaining the upstream audited libc
-FFI without pulling in the Nix-based clock and PTP backends or rtime-core.
-Both minimal and full feature configurations exercise read-only clock access
-and the minimal configuration is checked for its exact dependency boundary.
-
-
 ## Shared zlib backend ownership
 
 The compression-backend family tracks compression-codecs 0.4.49 and
 selects flate2's zlib-rs backend explicitly, without the default
 miniz_oxide implementation. Runtime CPU detection remains enabled.
-The Wreq utility's TLS certificate compressor selects the same backend;
+The Wreq utility fork (codeandsolder/wreq-util-exp) selects the same backend;
 its Wreq/provider pin and browser profiles are unchanged. Consumer
 workspaces must also override compression-codecs and select their
 coordinated zlib-rs source so neither dependency re-enables miniz_oxide.
+
+## OTLP wire-only messages and FUSE syscall ownership
+
+The `otlp-wire` family exposes `trace-messages` for consumers that serialize
+and decode OTLP traces without creating an OpenTelemetry SDK pipeline. It
+retains the upstream generated protobuf structures and preserves the SDK
+transform features for SDK consumers. A wire round-trip and dependency-tree
+check cover the narrow feature boundary.
+
+The `fuser-nix` family upgrades Fuser's Nix dependency to 0.32 so consumers
+can share the same syscall wrapper generation. Its consumer validation checks
+the updated API and the absence of the old Nix generation.
 
 ## Tracing attribute macro Syn 3 migration
 

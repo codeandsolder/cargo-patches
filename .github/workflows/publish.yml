@@ -14,17 +14,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: nightly-2026-12-06
+          fetch-depth: 0
+      - name: Check out shared release-age policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: codeandsolder/ci-workflows
+          ref: 1b2db1903868107de5eeeee2a69f4f689368c851 # ci-release
+          path: .ci-workflows-quarantine
+          persist-credentials: false
+          sparse-checkout: policy-wasm
+      - name: Validate patch inputs and release age
+        env:
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          node --test scripts/registry-source.test.mjs
+          base="${PR_BASE:-${BEFORE:-$(git rev-parse HEAD^1)}}"
+          node scripts/quarantine-sources.mjs .ci-workflows-quarantine "$base"
+      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@1b2db1903868107de5eeeee2a69f4f689368c851 # ci-release
+        id: compiler
+      - uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@1b2db1903868107de5eeeee2a69f4f689368c851 # ci-release
+        with:
+          toolchain: ${{ steps.compiler.outputs.channel }}
+          select: "true"
       - name: Install native validation tools
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends binutils ripgrep jq clang cmake mesa-vulkan-drivers libvulkan1
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@1b2db1903868107de5eeeee2a69f4f689368c851 # ci-release
         with:
-          rust-toolchain: nightly-2026-11-26
+          rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - run: node scripts/publish.mjs --check
       - if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@1b2db1903868107de5eeeee2a69f4f689368c851 # ci-release
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: check

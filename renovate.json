@@ -1,5 +1,47 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>codeandsolder/ci-workflows:renovate-fleet"],
-  "baseBranchPatterns": ["main"]
+  "extends": [
+    "github>codeandsolder/ci-workflows:renovate-fleet"
+  ],
+  "baseBranchPatterns": [
+    "main"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packages\\.json$/"
+      ],
+      "matchStrings": [
+        "\"name\":\\s*\"(?<depName>[A-Za-z0-9_-]+)\",\\s*\"version\":\\s*\"(?<currentValue>[^\"\\s]+)\""
+      ],
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "cargo"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packages\\.json$/"
+      ],
+      "matchStrings": [
+        "\"url\":\\s*\"(?<depName>https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\.git)\",\\s*\"branch\":\\s*\"(?<currentValue>[A-Za-z0-9_.-]+)\",\\s*\"rev\":\\s*\"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "datasourceTemplate": "git-refs",
+      "versioningTemplate": "git"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDatasources": [
+        "crate"
+      ],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-required",
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
 }

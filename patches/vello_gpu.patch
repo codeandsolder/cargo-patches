@@ -1,8 +1,33 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 1e42e7c..2a9e8a3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -156,7 +156,7 @@ features = [
+ optional = true
+ 
+ [dependencies.wgpu]
+-version = "30.0.0"
++version = "31.0.1"
+ features = [
+     "std",
+     "wgsl",
+diff --git a/examples/render_to_file.rs b/examples/render_to_file.rs
+index ad8809e..1d449ba 100644
+--- a/examples/render_to_file.rs
++++ b/examples/render_to_file.rs
+@@ -72,6 +72,7 @@ async fn run() {
+         format: wgpu::TextureFormat::Rgba8Unorm,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     });
+     let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+ 
 diff --git a/src/lib.rs b/src/lib.rs
-index 7b31fcd..dbd1078 100644
+index 2d9564d..5eb099a 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -133,6 +133,8 @@ pub use render::{
+@@ -135,6 +135,8 @@ pub use render::{
      WebGlRendererInitStatus, WebGlResourceKind, WebGlShaderInterfaceOperation,
      WebGlShaderProgramOperation, WebGlShaderStage, WebGlTextureBindings, WebGlTextureTarget,
  };
@@ -11,7 +36,7 @@ index 7b31fcd..dbd1078 100644
  #[cfg(feature = "wgpu")]
  pub use render::{
      RenderOptions, RenderTarget, RenderTargetConfig, Renderer, TextureBinding, TextureBindings,
-@@ -141,6 +143,8 @@ pub use render::{
+@@ -143,6 +145,8 @@ pub use render::{
  pub use render::{WebGlPendingProbe, WebGlProbeError, WebGlProbeOperation, WebGlProbeStatus};
  #[cfg(all(feature = "wgpu", feature = "probe"))]
  pub use render::{WgpuPendingProbe, WgpuProbeError, WgpuProbeStatus};
@@ -20,7 +45,7 @@ index 7b31fcd..dbd1078 100644
  pub use resources::Resources;
  pub use scene::{LayersConfig, MemorySettings, RenderSettings, Scene};
  #[cfg(feature = "text")]
-@@ -177,6 +181,9 @@ pub enum RenderError {
+@@ -179,6 +183,9 @@ pub enum RenderError {
      /// A glyph paint referenced an atlas entry that does not exist.
      #[error("Missing atlas entry for {0:?}")]
      MissingAtlasEntry(ImageId),
@@ -31,10 +56,10 @@ index 7b31fcd..dbd1078 100644
      #[error(transparent)]
      IntermediateTexture(#[from] IntermediateTextureError),
 diff --git a/src/render/common/scene_preparer.rs b/src/render/common/scene_preparer.rs
-index d261674..f92e8a4 100644
+index bc80e25..db22eff 100644
 --- a/src/render/common/scene_preparer.rs
 +++ b/src/render/common/scene_preparer.rs
-@@ -133,9 +133,7 @@ impl ScenePreparer {
+@@ -137,9 +137,7 @@ impl ScenePreparer {
                      ImageSource::ExternalTexture {
                          id, source_region, ..
                      } => encode_external_texture(*id, img, *source_region)?,
@@ -59,7 +84,7 @@ index 023f9b9..7f6570f 100644
  pub use wgpu::{
      RenderOptions, RenderTarget, RenderTargetConfig, Renderer, TextureBinding, TextureBindings,
 diff --git a/src/render/wgpu/mod.rs b/src/render/wgpu/mod.rs
-index d8b3233..ebffa4b 100644
+index d8b3233..9f3ff8b 100644
 --- a/src/render/wgpu/mod.rs
 +++ b/src/render/wgpu/mod.rs
 @@ -132,6 +132,55 @@ pub struct Renderer {
@@ -118,7 +143,15 @@ index d8b3233..ebffa4b 100644
  impl Renderer {
      /// Creates a new renderer and its persistent resources.
      pub fn new(
-@@ -263,30 +312,7 @@ impl Renderer {
+@@ -215,6 +264,7 @@ impl Renderer {
+                 format: wgpu::TextureFormat::Depth24Plus,
+                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             })
+             .create_view(&TextureViewDescriptor::default())
+     }
+@@ -263,30 +313,7 @@ impl Renderer {
          options: RenderOptions<'_>,
      ) -> Result<(), RenderError> {
          #[cfg(feature = "text")]
@@ -150,7 +183,7 @@ index d8b3233..ebffa4b 100644
  
          let result = self.render_scene(
              scene,
-@@ -310,6 +336,120 @@ impl Renderer {
+@@ -310,6 +337,120 @@ impl Renderer {
          result
      }
  
@@ -271,8 +304,64 @@ index d8b3233..ebffa4b 100644
      /// Render a `scene` directly into an atlas layer.
      ///
      /// This renders the scene's content into the specified atlas layer, which can then
+diff --git a/src/render/wgpu/probe.rs b/src/render/wgpu/probe.rs
+index 1eb4d0a..a32d971 100644
+--- a/src/render/wgpu/probe.rs
++++ b/src/render/wgpu/probe.rs
+@@ -113,6 +113,7 @@ impl Renderer {
+             format,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+         let depth_view = use_depth_buffer.then(|| self.create_depth_texture_view(&render_size));
+@@ -133,6 +134,7 @@ impl Renderer {
+                 format: TextureFormat::Rgba8Unorm,
+                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             },
+             wgpu::util::TextureDataOrder::LayerMajor,
+             probe_image.data_as_u8_slice(),
+diff --git a/src/render/wgpu/resources.rs b/src/render/wgpu/resources.rs
+index 3f4889f..dd88ab5 100644
+--- a/src/render/wgpu/resources.rs
++++ b/src/render/wgpu/resources.rs
+@@ -461,6 +461,7 @@ impl GpuResources {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+ 
+         texture.create_view(&TextureViewDescriptor::default())
+@@ -654,6 +655,7 @@ impl GpuResources {
+             format: format.into(),
+             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         })
+     }
+ 
+@@ -674,6 +676,7 @@ impl GpuResources {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         })
+     }
+ 
+@@ -693,6 +696,7 @@ impl GpuResources {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::TEXTURE_BINDING,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         texture.create_view(&TextureViewDescriptor::default())
+     }
 diff --git a/src/resources.rs b/src/resources.rs
-index f48cbe2..c8abeb9 100644
+index 09269de..b895d69 100644
 --- a/src/resources.rs
 +++ b/src/resources.rs
 @@ -22,7 +22,33 @@ pub struct Resources {
@@ -306,14 +395,14 @@ index f48cbe2..c8abeb9 100644
 +        })
 +    }
 +
-     pub(crate) fn new(glyph_atlas_config: AtlasConfig) -> Self {
-         Self {
-             image_cache: ImageCache::new_with_config(glyph_atlas_config),
+     pub(crate) fn new(
+         glyph_atlas_config: AtlasConfig,
+         #[cfg(feature = "text")] hint_cache_config: HintCacheConfig,
 diff --git a/src/scene.rs b/src/scene.rs
-index 758f24f..587a42c 100644
+index be49a9b..928e561 100644
 --- a/src/scene.rs
 +++ b/src/scene.rs
-@@ -320,6 +320,33 @@ impl Scene {
+@@ -337,6 +337,33 @@ impl Scene {
              .effective_paint_transform(self.transforms())
      }
  

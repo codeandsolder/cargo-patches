@@ -1,0 +1,12 @@
+[package]
+name = "validate-otlp-wire"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "validate.rs"
+
+[dependencies]
+opentelemetry-proto = { path = "opentelemetry-proto", default-features = false, features = ["trace-messages"] }
+prost = "0.14"

@@ -1,0 +1,22 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index af0a03c..9208ded 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -64,7 +64,7 @@ version = "0.18"
+ optional = true
+ 
+ [dependencies.wgpu]
+-version = "30.0.0"
++version = "31.0.1"
+ default-features = false
+ 
+ [dev-dependencies.futures-lite]
+@@ -80,7 +80,7 @@ version = "0.17"
+ version = "0.18"
+ 
+ [dev-dependencies.wgpu]
+-version = "30.0.0"
++version = "31.0.1"
+ default-features = true
+ 
+ [dev-dependencies.winit]
