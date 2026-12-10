@@ -1,6 +1,8 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 325a7b1..3d82c3f 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -44,10 +44,16 @@
+@@ -44,10 +44,16 @@ coreml = ["oar-ocr-core/coreml"]
  cuda = ["oar-ocr-core/cuda"]
  default = [
      "download-binaries",
@@ -17,77 +19,77 @@
  openvino = ["oar-ocr-core/openvino"]
  simd = ["oar-ocr-core/simd"]
  tensorrt = ["oar-ocr-core/tensorrt"]
-@@ -72,10 +78,12 @@
+@@ -72,10 +78,12 @@ path = "examples/document_rectification.rs"
  [[example]]
  name = "formula_recognition"
  path = "examples/formula_recognition.rs"
 +required-features = ["formula-recognition"]
-
+ 
  [[example]]
  name = "indra"
  path = "examples/indra.rs"
 +required-features = ["indra"]
-
+ 
  [[example]]
  name = "layout_detection"
-@@ -92,6 +100,7 @@
+@@ -92,6 +100,7 @@ path = "examples/seal_text_detection.rs"
  [[example]]
  name = "structure"
  path = "examples/structure.rs"
 +required-features = ["formula-recognition"]
-
+ 
  [[example]]
  name = "table_cell_detection"
-@@ -119,9 +128,13 @@
-
+@@ -119,9 +128,13 @@ path = "examples/text_recognition.rs"
+ 
  [dependencies.image]
  version = "0.25.10"
 +default-features = false
 +features = ["rayon"]
-
+ 
  [dependencies.imageproc]
  version = "0.27.0"
 +default-features = false
 +features = ["rayon"]
-
+ 
  [dependencies.nalgebra]
  version = "0.35"
-@@ -160,6 +173,7 @@
-
+@@ -160,6 +173,7 @@ version = "0.1"
+ 
  [dependencies.unicode-bidi]
  version = "0.3.18"
 +optional = true
-
+ 
  [dependencies.unicode-normalization]
  version = "0.1.25"
-@@ -171,7 +185,8 @@
-
+@@ -171,7 +185,8 @@ default-features = false
+ 
  [dependencies.zip]
  version = "9.5"
 -features = ["deflate-flate2"]
 +optional = true
 +features = ["deflate-flate2-zlib-rs"]
  default-features = false
-
+ 
  [dev-dependencies.ab_glyph]
+diff --git a/src/indra/layout.rs b/src/indra/layout.rs
+index 9876132..950d41c 100644
 --- a/src/indra/layout.rs
 +++ b/src/indra/layout.rs
 @@ -2,7 +2,8 @@
  //! a new block starts wherever the same-block logit between consecutive
  //! lines is negative, and each block renders by its class.
-
+ 
 -use super::order::{BLOCK_CLASSES, Square, cluster, group_class, median_f32};
 +use super::order::{BLOCK_CLASSES, Square, cluster, group_class};
 +use crate::reading_helpers::{median_f32, median_f64};
  use regex::Regex;
  use std::sync::LazyLock;
-
-@@ -100,16 +101,6 @@
-         r.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
-     }
+ 
+@@ -102,16 +103,6 @@ fn rows(boxes: &[[f32; 4]]) -> Vec<Vec<usize>> {
      rows
--}
--
+ }
+ 
 -pub(crate) fn median_f64(values: &mut [f64]) -> f64 {
 -    values.sort_by(f64::total_cmp);
 -    let n = values.len();
@@ -96,22 +98,26 @@
 -    } else {
 -        (values[n / 2 - 1] + values[n / 2]) / 2.0
 -    }
- }
-
+-}
+-
  /// Joins the line rows of wrapped cells into one table row: a gap under half
+ /// the median row gap and 0.6 line heights, with fewer lines than the row
+ /// above.
+diff --git a/src/indra/mod.rs b/src/indra/mod.rs
+index fc2aea2..217b920 100644
 --- a/src/indra/mod.rs
 +++ b/src/indra/mod.rs
-@@ -51,8 +51,7 @@
+@@ -51,8 +51,7 @@ mod order;
  mod recognize;
  mod rtl;
-
+ 
 -pub(crate) use layout::median_f64;
 -pub(crate) use order::{is_digit, median_f32};
 +use crate::reading_helpers::median_f32;
-
+ 
  use image::{GrayImage, RgbImage};
  use oar_ocr_core::core::OCRError;
-@@ -723,7 +722,7 @@
+@@ -723,7 +722,7 @@ impl Engine {
          let (mut boxes, mut scale) = self.detect_at(gray, self.long_side)?;
          if boxes.len() >= 8 {
              let mut heights: Vec<f32> = boxes.iter().map(|b| b[3] - b[1]).collect();
@@ -120,23 +126,23 @@
              if med_h < ADAPTIVE_MIN_H {
                  let target = (self.long_side as f32 * ADAPTIVE_TARGET_H / med_h.max(1.0)) as f64;
                  let ls = (target.min(ADAPTIVE_MAX_SIDE as f64) as usize) / 32 * 32;
+diff --git a/src/indra/order.rs b/src/indra/order.rs
+index fc32994..829b2d4 100644
 --- a/src/indra/order.rs
 +++ b/src/indra/order.rs
-@@ -1,6 +1,8 @@
- //! Reading order: the order model's line features, the decoding of its
+@@ -2,6 +2,8 @@
  //! pairwise logits, and the XY-cut and top-down baselines it falls back on
  //! inside blocks.
-+
+ 
 +use crate::reading_helpers::{is_digit, median_f32};
-
++
  /// Block classes of the order model's layout head.
  pub(super) const BLOCK_CLASSES: [&str; 10] = [
-@@ -29,27 +31,6 @@
-     pub(super) fn at(&self, i: usize, j: usize) -> f32 {
-         self.data[i * self.n + j]
+     "Text",
+@@ -31,27 +33,6 @@ impl Square<'_> {
      }
--}
--
+ }
+ 
 -/// Median as numpy computes it on float32 data.
 -pub(crate) fn median_f32(values: &mut [f32]) -> f32 {
 -    values.sort_by(f32::total_cmp);
@@ -156,9 +162,13 @@
 -            '\u{BC}'..='\u{BE}' | '\u{2150}'..='\u{218B}' | '\u{09F4}'..='\u{09F9}'
 -            | '\u{3007}' | '\u{3021}'..='\u{3029}' | '\u{3038}'..='\u{303A}'
 -            | '\u{4E00}'..='\u{9FFF}')
- }
-
+-}
+-
  /// Characters that end a sentence, Latin and CJK.
+ const SENTENCE_END: &str = ".!?:;。！？：；．";
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 3a83b3c..22f6cd9 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -21,7 +21,7 @@
@@ -182,18 +192,20 @@
  //!     .build()?;
  //!
  //! // Analyze document structure
-@@ -140,6 +135,8 @@
+@@ -140,6 +135,8 @@ pub mod utils;
  pub mod oarocr;
-
+ 
  // Indra OCR, Datalab's ONNX page reader (its own pipeline)
 +mod reading_helpers;
 +#[cfg(feature = "indra")]
  pub mod indra;
-
+ 
  // Re-export derive macros for convenient use
+diff --git a/src/oarocr/reading/geometry.rs b/src/oarocr/reading/geometry.rs
+index 9bf23db..8cc40a7 100644
 --- a/src/oarocr/reading/geometry.rs
 +++ b/src/oarocr/reading/geometry.rs
-@@ -13,7 +13,7 @@
+@@ -13,7 +13,7 @@ pub(super) fn median(mut xs: Vec<f32>) -> f32 {
      if xs.is_empty() {
          0.
      } else {
@@ -201,8 +213,8 @@
 +        crate::reading_helpers::median_f32(&mut xs)
      }
  }
-
-@@ -46,7 +46,7 @@
+ 
+@@ -46,7 +46,7 @@ pub(super) fn skew(boxes: &[Quad]) -> f64 {
      if angles.is_empty() {
          0.
      } else {
@@ -210,10 +222,12 @@
 +        crate::reading_helpers::median_f64(&mut angles)
      }
  }
-
+ 
+diff --git a/src/oarocr/reading/marks.rs b/src/oarocr/reading/marks.rs
+index 4f9cba7..ccefb50 100644
 --- a/src/oarocr/reading/marks.rs
 +++ b/src/oarocr/reading/marks.rs
-@@ -156,7 +156,7 @@
+@@ -158,7 +158,7 @@ impl OAROCR {
                  continue;
              }
              floating = true;
@@ -222,7 +236,7 @@
              for &(i, f) in &frames {
                  if reach[i][side] > 0. {
                      continue;
-@@ -203,7 +203,7 @@
+@@ -205,7 +205,7 @@ impl OAROCR {
              let old = text::canonical(&reads[i].text);
              let number = |s: &str| {
                  s.chars()
@@ -230,10 +244,12 @@
 +                    .filter(|c| crate::reading_helpers::is_digit(*c))
                      .collect::<String>()
              };
-             if text::drop_reason(&new, r.confidence, self.rec_score_threshold, None).is_some()
+             if text::drop_reason(&new, r.confidence, self.rec_score_threshold, None, latin)
+diff --git a/src/oarocr/reading/mod.rs b/src/oarocr/reading/mod.rs
+index 25bcb97..c439313 100644
 --- a/src/oarocr/reading/mod.rs
 +++ b/src/oarocr/reading/mod.rs
-@@ -93,7 +93,7 @@
+@@ -101,7 +101,7 @@ impl OAROCR {
              .filter(|r| r.text.chars().count() >= 2)
              .map(|r| r.confidence)
              .collect();
@@ -242,9 +258,11 @@
              return Ok(false);
          }
          let mut ids: Vec<_> = (0..page.boxes.len())
+diff --git a/src/oarocr/reading/recognition.rs b/src/oarocr/reading/recognition.rs
+index 375b5da..a35e7e1 100644
 --- a/src/oarocr/reading/recognition.rs
 +++ b/src/oarocr/reading/recognition.rs
-@@ -270,7 +270,7 @@
+@@ -272,7 +272,7 @@ pub(super) fn words(read: &Reading, q: &Quad, back: &Transform, thai: bool) -> V
          (tokens.last().unwrap().last().unwrap().right - tokens[0][0].left)
              / tokens.iter().map(Vec::len).sum::<usize>() as f64
      } else {
@@ -253,9 +271,11 @@
      };
      let mut words = Vec::new();
      for (i, t) in tokens.iter().enumerate() {
+diff --git a/src/oarocr/structure.rs b/src/oarocr/structure.rs
+index c4c8ef4..49b8eca 100644
 --- a/src/oarocr/structure.rs
 +++ b/src/oarocr/structure.rs
-@@ -13,22 +13,28 @@
+@@ -13,23 +13,29 @@ use oar_ocr_core::core::traits::OrtConfigurable;
  use oar_ocr_core::core::traits::adapter::{AdapterBuilder, ModelAdapter};
  use oar_ocr_core::core::{ModelSource, OCRError};
  use oar_ocr_core::domain::adapters::{
@@ -278,6 +298,7 @@
 +#[cfg(feature = "formula-recognition")]
 +use oar_ocr_core::domain::tasks::FormulaRecognitionConfig;
  use oar_ocr_core::domain::structure::{StructureResult, TableResult, TableType};
+ pub use oar_ocr_core::domain::tasks::PageDeformation;
  use oar_ocr_core::domain::tasks::{
 -    FormulaRecognitionConfig, LayoutDetectionConfig, TableCellDetectionConfig,
 +    LayoutDetectionConfig, TableCellDetectionConfig,
@@ -286,17 +307,17 @@
  };
 +#[cfg(feature = "formula-recognition")]
  use oar_ocr_core::predictors::FormulaModelKind;
+ use serde::{Deserialize, Serialize};
  use std::path::PathBuf;
- use std::sync::Arc;
-@@ -78,6 +84,7 @@
+@@ -80,6 +86,7 @@ struct StructurePipeline {
      use_wired_table_cells_trans_to_html: bool,
      use_wireless_table_cells_trans_to_html: bool,
-
+ 
 +    #[cfg(feature = "formula-recognition")]
      formula_recognition_adapter: Option<FormulaRecognitionAdapter>,
-
+ 
      seal_text_detection_adapter: Option<SealTextDetectionAdapter>,
-@@ -115,11 +122,6 @@
+@@ -117,11 +124,6 @@ struct StructurePipeline {
  ///     .with_table_classification("table_cls.onnx")
  ///     .with_table_cell_detection("table_cell.onnx", "wired")
  ///     .with_table_structure_recognition("table_struct.onnx", "wired")
@@ -308,9 +329,9 @@
  ///     .build()?;
  /// # let _ = structure;
  /// # Ok(())
-@@ -161,9 +163,13 @@
+@@ -165,9 +167,13 @@ pub struct OARStructureBuilder {
      use_wireless_table_cells_trans_to_html: bool,
-
+ 
      // Optional formula recognition
 +    #[cfg(feature = "formula-recognition")]
      formula_recognition_model: Option<ModelSource>,
@@ -320,9 +341,9 @@
      formula_tokenizer_path: Option<PathBuf>,
 +    #[cfg(feature = "formula-recognition")]
      formula_ort_session_config: Option<OrtSessionConfig>,
-
+ 
      // Optional seal text detection
-@@ -190,6 +196,7 @@
+@@ -194,6 +200,7 @@ pub struct OARStructureBuilder {
      table_classification_config: Option<TableClassificationConfig>,
      table_cell_detection_config: Option<TableCellDetectionConfig>,
      table_structure_recognition_config: Option<TableStructureRecognitionConfig>,
@@ -330,7 +351,7 @@
      formula_recognition_config: Option<FormulaRecognitionConfig>,
      text_detection_config: Option<TextDetectionConfig>,
      text_recognition_config: Option<TextRecognitionConfig>,
-@@ -289,9 +296,13 @@
+@@ -296,9 +303,13 @@ impl OARStructureBuilder {
              use_e2e_wireless_table_rec: true,
              use_wired_table_cells_trans_to_html: false,
              use_wireless_table_cells_trans_to_html: false,
@@ -344,7 +365,7 @@
              formula_ort_session_config: None,
              seal_text_detection_model: None,
              text_detection_model: None,
-@@ -310,6 +321,7 @@
+@@ -317,6 +328,7 @@ impl OARStructureBuilder {
              table_classification_config: None,
              table_cell_detection_config: None,
              table_structure_recognition_config: None,
@@ -352,7 +373,7 @@
              formula_recognition_config: None,
              text_detection_config: None,
              text_recognition_config: None,
-@@ -731,6 +743,7 @@
+@@ -758,6 +770,7 @@ impl OARStructureBuilder {
      ///   [`FormulaModelKind`]
      ///
      /// This component recognizes mathematical formulas and outputs LaTeX.
@@ -360,30 +381,30 @@
      pub fn with_formula_recognition(
          mut self,
          model_source: impl Into<ModelSource>,
-@@ -744,12 +757,14 @@
+@@ -771,12 +784,14 @@ impl OARStructureBuilder {
      }
-
+ 
      /// Sets the formula recognition configuration.
 +    #[cfg(feature = "formula-recognition")]
      pub fn formula_recognition_config(mut self, config: FormulaRecognitionConfig) -> Self {
          self.formula_recognition_config = Some(config);
          self
      }
-
+ 
      /// Sets an ONNX Runtime session configuration only for formula recognition.
 +    #[cfg(feature = "formula-recognition")]
      pub fn formula_ort_session(mut self, config: OrtSessionConfig) -> Self {
          self.formula_ort_session_config = Some(config);
          self
-@@ -807,6 +822,7 @@
-     pub fn build(mut self) -> Result<OARStructure, OCRError> {
+@@ -853,6 +868,7 @@ impl OARStructureBuilder {
+         }
          for config in [
              self.ort_session_config.as_mut(),
 +            #[cfg(feature = "formula-recognition")]
              self.formula_ort_session_config.as_mut(),
          ] {
              apply_gpu_memory_budget(config, self.gpu_memory_budget)?;
-@@ -831,6 +847,7 @@
+@@ -877,6 +893,7 @@ impl OARStructureBuilder {
                  _ => {}
              }
          }
@@ -391,7 +412,7 @@
          if let Some(Err(message)) = self.formula_recognition_type.as_ref() {
              return Err(OCRError::config_error_detailed(
                  "formula_recognition",
-@@ -853,6 +870,7 @@
+@@ -899,6 +916,7 @@ impl OARStructureBuilder {
          // chose explicitly.
          for config in [
              self.ort_session_config.as_mut(),
@@ -399,7 +420,7 @@
              self.formula_ort_session_config.as_mut(),
          ]
          .into_iter()
-@@ -867,6 +885,7 @@
+@@ -913,6 +931,7 @@ impl OARStructureBuilder {
          // only takes effect if set before the first CUDA session is created — and
          // here the formula adapter is built after ~10 other CUDA models. So set it
          // up front whenever a formula model will run on CUDA.
@@ -407,9 +428,9 @@
          if self.formula_recognition_model.is_some() {
              use oar_ocr_core::core::config::OrtExecutionProvider;
              let uses_cuda = self
-@@ -889,9 +908,12 @@
+@@ -935,9 +954,12 @@ impl OARStructureBuilder {
          }
-
+ 
          self.ort_session_config = self.ort_session_config.map(OrtSessionConfig::resolve_auto);
 -        self.formula_ort_session_config = self
 -            .formula_ort_session_config
@@ -420,10 +441,10 @@
 +                .formula_ort_session_config
 +                .map(OrtSessionConfig::resolve_auto);
 +        }
-
+ 
          // Resolve every model/dict/tokenizer path through the auto-download
          // cache when the `auto-download` feature is enabled. With the feature
-@@ -921,7 +943,9 @@
+@@ -967,7 +989,9 @@ impl OARStructureBuilder {
          resolve_opt_source(&mut self.wireless_table_structure_model)?;
          resolve_opt_source(&mut self.wired_table_cell_model)?;
          resolve_opt_source(&mut self.wireless_table_cell_model)?;
@@ -433,15 +454,15 @@
          resolve_opt_path(&mut self.formula_tokenizer_path)?;
          resolve_opt_source(&mut self.seal_text_detection_model)?;
          resolve_opt_source(&mut self.text_detection_model)?;
-@@ -1274,6 +1298,7 @@
+@@ -1320,6 +1344,7 @@ impl OARStructureBuilder {
          };
-
+ 
          // Build formula recognition adapter if enabled
 +        #[cfg(feature = "formula-recognition")]
          let formula_recognition_adapter =
              if let Some(ref model_path) = self.formula_recognition_model {
                  let tokenizer_path = self.formula_tokenizer_path.as_ref().ok_or_else(|| {
-@@ -1474,6 +1499,7 @@
+@@ -1520,6 +1545,7 @@ impl OARStructureBuilder {
              use_e2e_wireless_table_rec: self.use_e2e_wireless_table_rec,
              use_wired_table_cells_trans_to_html: self.use_wired_table_cells_trans_to_html,
              use_wireless_table_cells_trans_to_html: self.use_wireless_table_cells_trans_to_html,
@@ -449,10 +470,10 @@
              formula_recognition_adapter,
              seal_text_detection_adapter,
              text_detection_adapter,
-@@ -1521,6 +1547,17 @@
+@@ -1706,6 +1732,17 @@ struct PreparedPage {
  }
-
- impl OARStructure {
+ 
+ impl DetectionStructure {
 +    fn has_formula_recognition(&self) -> bool {
 +        #[cfg(feature = "formula-recognition")]
 +        {
@@ -467,16 +488,16 @@
      fn finish_layout_elements(layout_elements: &mut Vec<crate::domain::structure::LayoutElement>) {
          if layout_elements.len() > 1 {
              let removed = crate::domain::structure::remove_overlapping_layout_elements(
-@@ -2082,6 +2119,8 @@
-         Ok((layout_elements, detected_region_blocks))
+@@ -2262,6 +2299,8 @@ impl DetectionStructure {
+         Ok((layout_elements, detected_region_blocks, page_deformation))
      }
-
+ 
 +    #[cfg(feature = "formula-recognition")]
 +
      fn recognize_formulas(
          &self,
          page_image: &image::RgbImage,
-@@ -2361,7 +2400,7 @@
+@@ -2541,7 +2580,7 @@ impl DetectionStructure {
          // recognition is enabled. With formula recognition disabled, PaddleX
          // keeps formula-like regions in overall OCR output.
          let mut ocr_image = page_image.clone();
@@ -485,8 +506,8 @@
              let mask_bboxes: Vec<crate::processors::BoundingBox> = layout_elements
                  .iter()
                  .filter(|e| e.element_type.is_formula())
-@@ -2979,8 +3018,11 @@
-     pub fn predict_image(&self, image: image::RgbImage) -> Result<StructureResult, OCRError> {
+@@ -3135,8 +3174,11 @@ impl DetectionStructure {
+     fn predict_image(&self, image: image::RgbImage) -> Result<StructureDetailedResult, OCRError> {
          let t_total = Instant::now();
          let prepared = self.prepare_page(image)?;
 +        #[cfg(feature = "formula-recognition")]
@@ -494,19 +515,19 @@
              self.recognize_formulas(&prepared.current_image, &prepared.layout_elements)?;
 +        #[cfg(not(feature = "formula-recognition"))]
 +        let formulas = Vec::new();
-         let result = self.complete_page(prepared, formulas)?;
+         let page_deformation = prepared.page_deformation;
+         let structure = self.complete_page(prepared, formulas)?;
          tracing::debug!(
-             "structure stage: total predict_image {:.1} ms",
-@@ -3048,7 +3090,7 @@
+@@ -3208,7 +3250,7 @@ impl DetectionStructure {
              };
-
+ 
              let mut ocr_image = (*prepared.current_image).clone();
 -            if self.pipeline.formula_recognition_adapter.is_some() {
 +            if self.has_formula_recognition() {
                  let mask_bboxes: Vec<crate::processors::BoundingBox> = prepared
                      .layout_elements
                      .iter()
-@@ -3105,7 +3147,7 @@
+@@ -3265,7 +3307,7 @@ impl DetectionStructure {
                  boxes
              } else {
                  let mut ocr_image = (*prepared.current_image).clone();
@@ -515,15 +536,15 @@
                      let mask_bboxes: Vec<crate::processors::BoundingBox> = prepared
                          .layout_elements
                          .iter()
-@@ -3423,6 +3465,7 @@
-     ) -> Vec<Result<StructureResult, OCRError>> {
+@@ -3574,6 +3616,7 @@ impl DetectionStructure {
+     ) -> Vec<Result<StructureDetailedResult, OCRError>> {
          use oar_ocr_core::core::traits::task::ImageTaskInput;
          use oar_ocr_core::domain::structure::FormulaResult;
 +        #[cfg(feature = "formula-recognition")]
          use oar_ocr_core::utils::BBoxCrop;
-
+ 
          let image_batch_size = self
-@@ -3559,77 +3602,82 @@
+@@ -3716,77 +3759,82 @@ impl DetectionStructure {
          // Phase 2: Batch formula recognition across all successfully prepared pages.
          let t_formula = Instant::now();
          let num_pages = prepared_pages.len();
@@ -582,19 +603,29 @@
                      }
                  }
 -            }
--
+ 
 -            if !all_crops.is_empty() {
 -                let batch_size = formula_adapter.recommended_batch_size().max(1);
 -                let mut remaining_crops = all_crops.into_iter();
 -                let mut meta_offset = 0;
--
++                if !all_crops.is_empty() {
++                    let batch_size = formula_adapter.recommended_batch_size().max(1);
++                    let mut remaining_crops = all_crops.into_iter();
++                    let mut meta_offset = 0;
+ 
 -                loop {
 -                    let chunk_vec: Vec<_> = remaining_crops.by_ref().take(batch_size).collect();
 -                    let chunk_len = chunk_vec.len();
 -                    if chunk_len == 0 {
 -                        break;
 -                    }
--
++                    loop {
++                        let chunk_vec: Vec<_> = remaining_crops.by_ref().take(batch_size).collect();
++                        let chunk_len = chunk_vec.len();
++                        if chunk_len == 0 {
++                            break;
++                        }
+ 
 -                    let chunk_meta = &crop_meta[meta_offset..meta_offset + chunk_len];
 -                    match formula_adapter.execute(ImageTaskInput::new(chunk_vec), None) {
 -                        Ok(formula_output) => {
@@ -614,19 +645,6 @@
 -                                        latex: formula_text,
 -                                        confidence: score.unwrap_or(0.0),
 -                                    });
-+
-+                if !all_crops.is_empty() {
-+                    let batch_size = formula_adapter.recommended_batch_size().max(1);
-+                    let mut remaining_crops = all_crops.into_iter();
-+                    let mut meta_offset = 0;
-+
-+                    loop {
-+                        let chunk_vec: Vec<_> = remaining_crops.by_ref().take(batch_size).collect();
-+                        let chunk_len = chunk_vec.len();
-+                        if chunk_len == 0 {
-+                            break;
-+                        }
-+
 +                        let chunk_meta = &crop_meta[meta_offset..meta_offset + chunk_len];
 +                        match formula_adapter.execute(ImageTaskInput::new(chunk_vec), None) {
 +                            Ok(formula_output) => {
@@ -659,16 +677,17 @@
 +                        meta_offset += chunk_len;
                      }
 -                    meta_offset += chunk_len;
--                }
--            }
+                 }
+             }
 -        }
-+                }
-+            }
 +            per_page_formulas
 +        };
          let formula_ms = t_formula.elapsed().as_secs_f64() * 1000.0;
-
+ 
          let t_ocr = Instant::now();
+diff --git a/src/reading_helpers.rs b/src/reading_helpers.rs
+new file mode 100644
+index 0000000..85cc046
 --- /dev/null
 +++ b/src/reading_helpers.rs
 @@ -0,0 +1,32 @@

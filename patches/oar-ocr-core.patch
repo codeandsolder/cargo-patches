@@ -1,6 +1,8 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 669a1d1..d6626fa 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -48,13 +48,17 @@
+@@ -48,13 +48,17 @@ coreml = ["ort/coreml"]
  cuda = ["ort/cuda"]
  default = [
      "download-binaries",
@@ -19,30 +21,30 @@
  openvino = ["ort/openvino"]
  simd = [
      "dep:wide",
-@@ -88,9 +92,13 @@
-
+@@ -88,9 +92,13 @@ optional = true
+ 
  [dependencies.image]
  version = "0.25.10"
 +default-features = false
 +features = ["rayon"]
-
+ 
  [dependencies.imageproc]
  version = "0.27.0"
 +default-features = false
 +features = ["rayon"]
-
+ 
  [dependencies.multiversion]
  version = "0.9"
-@@ -141,6 +149,7 @@
-
+@@ -141,6 +149,7 @@ version = "2.0"
+ 
  [dependencies.tokenizers]
  version = "0.23"
 +optional = true
  features = [
      "progressbar",
      "onig",
-@@ -152,9 +161,6 @@
-
+@@ -152,10 +161,7 @@ version = "0.1"
+ 
  [dependencies.ureq]
  version = "3.0"
 -features = [
@@ -52,46 +54,43 @@
 +features = ["rustls"]
  optional = true
  default-features = false
+ 
+diff --git a/src/core/macros.rs b/src/core/macros.rs
+index ebd0cc9..51b2915 100644
 --- a/src/core/macros.rs
 +++ b/src/core/macros.rs
 @@ -24,9 +24,10 @@
  ///
  /// The `TaskDefinition` trait provides task metadata (name, doc, empty()) for runtime.
  /// The `doc` field in the registry is used for `#[doc]` attributes on enum variants.
--#[macro_export]
++#[doc(hidden)]
+ #[macro_export]
 -macro_rules! with_task_registry {
 -    ($callback:path) => {
-+#[doc(hidden)]
-+#[macro_export]
 +macro_rules! __with_task_registry {
 +    ($callback:path, $($optional:tt)*) => {
          $callback! {
              TextDetection {
                  output: $crate::domain::tasks::TextDetectionOutput,
-@@ -77,6 +78,47 @@
+@@ -77,13 +78,6 @@ macro_rules! with_task_registry {
                  conversion: into_table_cell_detection,
                  doc: "Table cell detection - locating cells within table regions",
              },
-+            SealTextDetection {
-+                output: $crate::domain::tasks::SealTextDetectionOutput,
-+                adapter: $crate::domain::adapters::SealTextDetectionAdapter,
-+                constructor: seal_text_detection,
-+                conversion: into_seal_text_detection,
-+                doc: "Seal text detection - locating text regions in seal/stamp images",
-+            },
-+            TableClassification {
-+                output: $crate::domain::tasks::TableClassificationOutput,
-+                adapter: $crate::domain::adapters::TableClassificationAdapter,
-+                constructor: table_classification,
-+                conversion: into_table_classification,
-+                doc: "Table classification - classifying table images as wired or wireless",
-+            },
-+            TableStructureRecognition {
-+                output: $crate::domain::tasks::TableStructureRecognitionOutput,
-+                adapter: $crate::domain::adapters::TableStructureRecognitionAdapter,
-+                constructor: table_structure_recognition,
-+                conversion: into_table_structure_recognition,
-+                doc: "Table structure recognition - recognizing table structure as HTML with bboxes",
+-            FormulaRecognition {
+-                output: $crate::domain::tasks::FormulaRecognitionOutput,
+-                adapter: $crate::domain::adapters::FormulaRecognitionAdapter,
+-                constructor: formula_recognition,
+-                conversion: into_formula_recognition,
+-                doc: "Formula recognition - converting mathematical formulas to LaTeX",
+-            },
+             SealTextDetection {
+                 output: $crate::domain::tasks::SealTextDetectionOutput,
+                 adapter: $crate::domain::adapters::SealTextDetectionAdapter,
+@@ -104,7 +98,34 @@ macro_rules! with_task_registry {
+                 constructor: table_structure_recognition,
+                 conversion: into_table_structure_recognition,
+                 doc: "Table structure recognition - recognizing table structure as HTML with bboxes",
+-            }
 +            },
 +            $($optional)*
 +        }
@@ -113,66 +112,49 @@
 +macro_rules! with_task_registry {
 +    ($callback:path) => {
 +        $crate::__with_task_registry! { $callback,
-             FormulaRecognition {
-                 output: $crate::domain::tasks::FormulaRecognitionOutput,
-                 adapter: $crate::domain::adapters::FormulaRecognitionAdapter,
-@@ -84,27 +126,6 @@
-                 conversion: into_formula_recognition,
-                 doc: "Formula recognition - converting mathematical formulas to LaTeX",
-             },
--            SealTextDetection {
--                output: $crate::domain::tasks::SealTextDetectionOutput,
--                adapter: $crate::domain::adapters::SealTextDetectionAdapter,
--                constructor: seal_text_detection,
--                conversion: into_seal_text_detection,
--                doc: "Seal text detection - locating text regions in seal/stamp images",
--            },
--            TableClassification {
--                output: $crate::domain::tasks::TableClassificationOutput,
--                adapter: $crate::domain::adapters::TableClassificationAdapter,
--                constructor: table_classification,
--                conversion: into_table_classification,
--                doc: "Table classification - classifying table images as wired or wireless",
--            },
--            TableStructureRecognition {
--                output: $crate::domain::tasks::TableStructureRecognitionOutput,
--                adapter: $crate::domain::adapters::TableStructureRecognitionAdapter,
--                constructor: table_structure_recognition,
--                conversion: into_table_structure_recognition,
--                doc: "Table structure recognition - recognizing table structure as HTML with bboxes",
--            }
++            FormulaRecognition {
++                output: $crate::domain::tasks::FormulaRecognitionOutput,
++                adapter: $crate::domain::adapters::FormulaRecognitionAdapter,
++                constructor: formula_recognition,
++                conversion: into_formula_recognition,
++                doc: "Formula recognition - converting mathematical formulas to LaTeX",
++            },
          }
      };
  }
+diff --git a/src/domain/adapters/mod.rs b/src/domain/adapters/mod.rs
+index 832452a..666b6a6 100644
 --- a/src/domain/adapters/mod.rs
 +++ b/src/domain/adapters/mod.rs
-@@ -24,6 +24,7 @@
+@@ -25,6 +25,7 @@ pub mod table_structure_recognition_adapter;
  pub mod text_line_orientation_adapter;
-
+ 
  // Formula recognition adapters
 +#[cfg(feature = "formula-recognition")]
  pub mod formula_recognition_adapter;
-
+ 
  // Rectification adapters
-@@ -62,6 +63,7 @@
+@@ -65,6 +66,7 @@ pub use text_line_orientation_adapter::{
  };
-
+ 
  // Re-export formula recognition adapters
 +#[cfg(feature = "formula-recognition")]
  pub use formula_recognition_adapter::{
      FormulaModelConfig, FormulaRecognitionAdapter, PPFormulaNetAdapter, PPFormulaNetAdapterBuilder,
      UniMERNetAdapterBuilder, UniMERNetFormulaAdapter,
+diff --git a/src/domain/tasks/mod.rs b/src/domain/tasks/mod.rs
+index 71be887..5dedf76 100644
 --- a/src/domain/tasks/mod.rs
 +++ b/src/domain/tasks/mod.rs
 @@ -4,6 +4,7 @@
-
+ 
  pub mod document_orientation;
  pub mod document_rectification;
 +#[cfg(feature = "formula-recognition")]
  pub mod formula_recognition;
  pub mod layout_detection;
  pub mod seal_text_detection;
-@@ -21,6 +22,7 @@
+@@ -21,6 +22,7 @@ pub use document_orientation::{
  pub use document_rectification::{
      DocumentRectificationConfig, DocumentRectificationOutput, DocumentRectificationTask,
  };
@@ -180,6 +162,8 @@
  pub use formula_recognition::{
      FormulaRecognitionConfig, FormulaRecognitionOutput, FormulaRecognitionTask,
  };
+diff --git a/src/models/recognition/mod.rs b/src/models/recognition/mod.rs
+index 37b2161..20012a3 100644
 --- a/src/models/recognition/mod.rs
 +++ b/src/models/recognition/mod.rs
 @@ -5,16 +5,20 @@
@@ -191,7 +175,7 @@
  pub mod slanet;
 +#[cfg(feature = "formula-recognition")]
  pub mod unimernet;
-
+ 
  pub use crnn::{CRNNModel, CRNNModelBuilder, CRNNModelOutput, CRNNPreprocessConfig};
 +#[cfg(feature = "formula-recognition")]
  pub use pp_formulanet::{
@@ -203,24 +187,28 @@
  pub use unimernet::{
      UniMERNetModel, UniMERNetModelBuilder, UniMERNetModelOutput, UniMERNetPostprocessConfig,
      UniMERNetPreprocessConfig,
+diff --git a/src/predictors/mod.rs b/src/predictors/mod.rs
+index 937f92e..0ce0f09 100644
 --- a/src/predictors/mod.rs
 +++ b/src/predictors/mod.rs
-@@ -49,6 +49,7 @@
-
+@@ -49,6 +49,7 @@ where
+ 
  pub mod document_orientation;
  pub mod document_rectification;
 +#[cfg(feature = "formula-recognition")]
  pub mod formula_recognition;
  pub mod layout_detection;
  pub mod seal_text_detection;
-@@ -61,6 +62,7 @@
-
+@@ -61,6 +62,7 @@ pub mod text_recognition;
+ 
  pub use document_orientation::DocumentOrientationPredictor;
  pub use document_rectification::DocumentRectificationPredictor;
 +#[cfg(feature = "formula-recognition")]
  pub use formula_recognition::{FormulaModelKind, FormulaRecognitionPredictor};
- pub use layout_detection::LayoutDetectionPredictor;
- pub use seal_text_detection::SealTextDetectionPredictor;
+ pub use layout_detection::{
+     LayoutDetectionDetailedResult, LayoutDetectionPredictor, PageDeformation,
+diff --git a/src/processors/mod.rs b/src/processors/mod.rs
+index 3e1f196..e919b16 100644
 --- a/src/processors/mod.rs
 +++ b/src/processors/mod.rs
 @@ -22,6 +22,7 @@
@@ -231,15 +219,15 @@
  pub mod formula_preprocess;
  mod geometry;
  pub mod layout_postprocess;
-@@ -35,6 +36,7 @@
+@@ -35,6 +36,7 @@ mod sorting;
  pub mod table_ocr_split;
  pub mod table_structure_decode;
  pub mod types;
 +#[cfg(feature = "formula-recognition")]
  pub mod unimernet_preprocess;
  pub mod uvdoc_postprocess;
-
-@@ -43,6 +45,7 @@
+ 
+@@ -43,6 +45,7 @@ pub use aspect_ratio_bucketing::*;
  pub use db_postprocess::*;
  pub(crate) use decode::CTCArgmaxOutput;
  pub use decode::*;
@@ -247,10 +235,11 @@
  pub use formula_preprocess::{FormulaPreprocessParams, FormulaPreprocessor, normalize_latex};
  pub use geometry::*;
  pub use layout_postprocess::*;
-@@ -69,5 +72,6 @@
+@@ -69,6 +72,7 @@ pub use table_structure_decode::{
      wrap_table_html, wrap_table_html_with_content,
  };
  pub use types::*;
 +#[cfg(feature = "formula-recognition")]
  pub use unimernet_preprocess::{UniMERNetPreprocessParams, UniMERNetPreprocessor};
  pub use uvdoc_postprocess::*;
+ 
