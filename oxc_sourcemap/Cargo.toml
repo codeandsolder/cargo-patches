@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95.0"
 name = "oxc_sourcemap"
-version = "10.0.1"
+version = "11.0.0"
 authors = ["Boshen <boshenc@gmail.com>"]
 build = "build.rs"
 include = [

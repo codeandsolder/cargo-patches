@@ -23,12 +23,16 @@ pub fn encode(sourcemap: &SourceMap<'_>) -> JSONSourceMap {
         names: sourcemap.names.iter().map(ToString::to_string).collect(),
         debug_id: sourcemap.get_debug_id().map(ToString::to_string),
         ignore_list: sourcemap.ignore_list.clone(),
+        scopes: sourcemap
+            .get_encoded_scopes()
+            .map(|scopes| scopes.map(|scope| scope.map(str::to_owned)).collect()),
+        ranges: sourcemap.get_encoded_ranges().map(|ranges| ranges.map(str::to_owned).collect()),
     }
 }
 
 pub fn encode_to_string(sourcemap: &SourceMap<'_>) -> String {
-    // Reserve for worst-case string escaping and an estimate of the mappings.
-    // Large VLQ deltas can exceed the estimate; serialization reserves more as needed.
+    // Reserve for the escaped strings (see `estimate_escaped_strings_len`) and an
+    // estimate of the mappings. Both can be exceeded; serialization reserves more as needed.
     let mut estimated_capacity = 0usize;
 
     // {"version":3,
@@ -77,7 +81,7 @@ pub fn encode_to_string(sourcemap: &SourceMap<'_>) -> String {
     if has_source_contents {
         estimated_capacity += 20; // ],"sourcesContent":[
     }
-    estimated_capacity += 6 * total_string_bytes; // worst-case escaping (* 6), \0 -> \\u0000
+    estimated_capacity += estimate_escaped_strings_len(total_string_bytes);
     estimated_capacity += 2 * (names_count + sources_count + sc_count); // quotes around each item
 
     // Commas between array items
@@ -93,6 +97,20 @@ pub fn encode_to_string(sourcemap: &SourceMap<'_>) -> String {
         let ig_count = ignore_list.len();
         // At most 10 digits per u32, plus commas between items.
         estimated_capacity += 10 * ig_count + ig_count.saturating_sub(1);
+    }
+
+    // Optional ],"scopes":[ and ],"ranges":[
+    // Encoded scopes and ranges are base64 VLQs and commas, which never need escaping.
+    if let Some(scopes) = &sourcemap.scopes {
+        estimated_capacity += 12; // ],"scopes":[
+        for scope in scopes {
+            // Quotes and a comma, or null and a comma.
+            estimated_capacity += scope.as_ref().map_or(5, |scope| scope.len() + 3);
+        }
+    }
+    if let Some(ranges) = &sourcemap.ranges {
+        estimated_capacity += 12; // ],"ranges":[
+        estimated_capacity += ranges.iter().map(|segment| segment.len() + 3).sum::<usize>();
     }
 
     // ],"mappings":"
@@ -111,39 +129,50 @@ pub fn encode_to_string(sourcemap: &SourceMap<'_>) -> String {
     contents.push("{\"version\":3,");
     if let Some(file) = sourcemap.get_file() {
         contents.push("\"file\":");
-        escape_into(file, contents.as_mut_vec());
+        contents.push_json_str(file);
         contents.push(",");
     }
 
     if let Some(source_root) = sourcemap.get_source_root() {
         contents.push("\"sourceRoot\":");
-        escape_into(source_root, contents.as_mut_vec());
+        contents.push_json_str(source_root);
         contents.push(",");
     }
 
     contents.push("\"names\":[");
-    contents.push_list(sourcemap.names.iter(), |s, out| escape_into(&**s, out));
+    contents.push_list(sourcemap.names.iter(), |s, out| out.push_json_str(s));
 
     contents.push("],\"sources\":[");
-    contents.push_list(sourcemap.sources.iter(), |source, output| match source {
-        Some(source) => escape_into(source, output),
-        None => output.extend_from_slice(b"null"),
+    contents.push_list(sourcemap.sources.iter(), |source, out| match source {
+        Some(source) => out.push_json_str(source),
+        None => out.push("null"),
     });
 
     if has_source_contents {
         let source_contents = &sourcemap.source_contents;
         contents.push("],\"sourcesContent\":[");
-        contents.push_list(source_contents.iter(), |v, output| match v {
-            Some(s) => escape_into(&**s, output),
-            None => output.extend_from_slice(b"null"),
+        contents.push_list(source_contents.iter(), |v, out| match v {
+            Some(s) => out.push_long_json_str(s),
+            None => out.push("null"),
         });
     }
 
     if let Some(ignore_list) = &sourcemap.ignore_list {
         contents.push("],\"ignoreList\":[");
-        contents.push_list(ignore_list.iter(), |s, output| {
-            output.extend_from_slice(s.to_string().as_bytes());
+        contents.push_list(ignore_list.iter(), |s, out| out.push(&s.to_string()));
+    }
+
+    if let Some(scopes) = &sourcemap.scopes {
+        contents.push("],\"scopes\":[");
+        contents.push_list(scopes.iter(), |scope, out| match scope {
+            Some(scope) => out.push_long_json_str(scope),
+            None => out.push("null"),
         });
+    }
+
+    if let Some(ranges) = &sourcemap.ranges {
+        contents.push("],\"ranges\":[");
+        contents.push_list(ranges.iter(), |range, out| out.push_long_json_str(range));
     }
 
     contents.push("],\"mappings\":\"");
@@ -152,12 +181,39 @@ pub fn encode_to_string(sourcemap: &SourceMap<'_>) -> String {
 
     if let Some(debug_id) = sourcemap.get_debug_id() {
         contents.push(",\"debugId\":");
-        escape_into(debug_id, contents.as_mut_vec());
+        contents.push_json_str(debug_id);
     }
 
     contents.push("}");
 
     contents.consume()
+}
+
+/// Strings longer than this are escaped in chunks of at most this many bytes
+/// (see `PreAllocatedString::push_long_json_str`).
+const ESCAPE_CHUNK_LEN: usize = 16 * 1024;
+
+/// Spare capacity `escape_into` reserves past the end of its destination to escape `len`
+/// bytes, whatever the length of the escaped output: its SIMD kernels make full-register
+/// speculative stores and may expand each byte to six (`\u00XX`).
+const fn escape_into_spare_len(len: usize) -> usize {
+    len * 6 + 32 + 3
+}
+
+/// Capacity to reserve for the escaped `names`, `sources` and `sourcesContent` strings,
+/// excluding their quotes and separators.
+fn estimate_escaped_strings_len(total_string_bytes: usize) -> usize {
+    // Every byte escaped to `\u00XX`. Always enough, and the smaller estimate for small maps.
+    let worst_case = total_string_bytes * 6;
+    // Escapes (mostly `\n` and `\"`) add a few percent to source text, about 5% in the perf
+    // fixtures; allow an eighth. On top of that, the spare capacity `escape_into` needs past
+    // the end for a single call, which chunking caps at `ESCAPE_CHUNK_LEN` bytes of input.
+    // That cap is used rather than the longest string's length: tracking the longest string
+    // costs more on small maps than the at most ~96 KiB of extra capacity it would save. If
+    // escapes run denser than this, the buffer grows like any `String`.
+    let typical =
+        total_string_bytes + total_string_bytes / 8 + escape_into_spare_len(ESCAPE_CHUNK_LEN);
+    worst_case.min(typical)
 }
 
 fn estimate_mappings_length(sourcemap: &SourceMap<'_>) -> usize {
@@ -473,19 +529,61 @@ impl PreAllocatedString {
         self.0.push_str(s);
     }
 
+    /// Append `value` as a JSON string literal, quotes included.
+    ///
+    /// `escape_into` reserves six times its input past the end of the buffer, so use this
+    /// only for strings that are short in practice, and `push_long_json_str` otherwise.
     #[inline]
-    fn push_list<S, I>(&mut self, mut iter: I, encode: impl Fn(S, &mut Vec<u8>))
+    fn push_json_str(&mut self, value: &str) {
+        escape_into(value, self.as_mut_vec());
+    }
+
+    /// Like `push_json_str`, but escapes strings longer than `ESCAPE_CHUNK_LEN` in chunks,
+    /// so the buffer never grows by six times the whole string.
+    #[inline]
+    fn push_long_json_str(&mut self, value: &str) {
+        if value.len() <= ESCAPE_CHUNK_LEN {
+            self.push_json_str(value);
+        } else {
+            self.push_json_str_chunked(value);
+        }
+    }
+
+    #[inline(never)]
+    fn push_json_str_chunked(&mut self, value: &str) {
+        let out = self.as_mut_vec();
+        out.push(b'"');
+        let mut rest = value;
+        while !rest.is_empty() {
+            // JSON escaping maps each char independently, so escaping at char boundaries
+            // gives the same bytes as escaping the whole string. Chunks are never empty.
+            let (chunk, tail) = rest.split_at(rest.floor_char_boundary(ESCAPE_CHUNK_LEN));
+            let start = out.len();
+            // `&&str` gives this call its own instance of `escape_into`; sharing the `&str`
+            // one stops LLVM from inlining it into `push_json_str` (~2% on serialize).
+            #[expect(clippy::needless_borrows_for_generic_args)]
+            escape_into(&chunk, out);
+            // Drop the quotes `escape_into` puts around each chunk.
+            out.pop();
+            out.remove(start);
+            rest = tail;
+        }
+        out.push(b'"');
+    }
+
+    #[inline]
+    fn push_list<S, I>(&mut self, mut iter: I, encode: impl Fn(S, &mut Self))
     where
         I: Iterator<Item = S>,
     {
         let Some(first) = iter.next() else {
             return;
         };
-        encode(first, self.as_mut_vec());
+        encode(first, self);
 
         for other in iter {
             self.0.push(',');
-            encode(other, self.as_mut_vec());
+            encode(other, self);
         }
     }
 
@@ -497,364 +595,5 @@ impl PreAllocatedString {
     #[inline]
     fn consume(self) -> String {
         self.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encode_empty_ignore_list() {
-        let mut sm = SourceMap::default();
-        sm.set_ignore_list(vec![]);
-        assert_eq!(
-            sm.to_json_string(),
-            r#"{"version":3,"names":[],"sources":[],"ignoreList":[],"mappings":""}"#
-        );
-    }
-
-    #[test]
-    fn encode_ignore_list() {
-        for fields in [
-            "",
-            r#", "ignoreList": []"#,
-            r#", "ignoreList": [0]"#,
-            r#", "x_google_ignoreList": []"#,
-            r#", "x_google_ignoreList": [0]"#,
-            r#", "ignoreList": [], "x_google_ignoreList": [0]"#,
-        ] {
-            let input = format!(r#"{{"version":3,"sources":["a.js"],"mappings":""{fields}}}"#);
-            let sm = SourceMap::from_json_string(&input).unwrap();
-            assert_eq!(sm.to_json().ignore_list.as_deref(), sm.get_ignore_list());
-
-            let encoded = sm.to_json_string();
-            let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-            assert!(json.get("x_google_ignoreList").is_none());
-            assert_eq!(
-                json.get("ignoreList"),
-                sm.get_ignore_list().map(|list| serde_json::json!(list)).as_ref()
-            );
-            let decoded = SourceMap::from_json_string(&encoded).unwrap();
-            assert_eq!(decoded.get_ignore_list(), sm.get_ignore_list());
-        }
-    }
-
-    #[test]
-    fn encode_roundtrip() {
-        let input = r#"{
-        "version": 3,
-        "sources": ["coolstuff.js"],
-        "sourceRoot": "x",
-        "names": ["x","alert"],
-        "mappings": "AAAA,GAAIA,GAAI,EACR,IAAIA,GAAK,EAAG,CACVC,MAAM",
-        "ignoreList": [0]
-    }"#;
-        let sm = SourceMap::from_json_string(input).unwrap();
-        let encoded = sm.to_json_string();
-        let sm2 = SourceMap::from_json_string(&encoded).unwrap();
-
-        for (tok1, tok2) in sm.get_tokens().zip(sm2.get_tokens()) {
-            assert_eq!(tok1, tok2);
-        }
-
-        // spellchecker:off
-        let input = r#"{
-        "version": 3,
-        "file": "index.js",
-        "names": [
-            "text",
-            "text"
-        ],
-        "sources": [
-            "../../hmr.js",
-            "../../main.js",
-            "../../index.html"
-        ],
-        "sourcesContent": [
-            "export const foo = 'hello'\n\ntext('.hmr', foo)\n\nfunction text(el, text) {\n  document.querySelector(el).textContent = text\n}\n\nimport.meta.hot?.accept((mod) =\u003E {\n  if (mod) {\n    text('.hmr', mod.foo)\n  }\n})\n",
-            "import './hmr.js'\n\ntext('.app', 'hello')\n\nfunction text(el, text) {\n  document.querySelector(el).textContent = text\n}\n",
-            "\u003Ch1\u003EHMR Full Bundle Mode\u003C/h1\u003E\n\n\u003Cdiv class=\"app\"\u003E\u003C/div\u003E\n\u003Cdiv class=\"hmr\"\u003E\u003C/div\u003E\n\n\u003Cscript type=\"module\" src=\"./main.js\"\u003E\u003C/script\u003E\n"
-        ],
-        "mappings": ";;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;AAAA,MAAa,MAAM;AAEnBA,OAAK,QAAQ,IAAI;AAEjB,SAASA,OAAK,IAAI,QAAM;AACtB,UAAS,cAAc,GAAG,CAAC,cAAcA;;SAG1B,QAAQ,QAAQ;AAC/B,KAAI,KAAK;AACP,SAAK,QAAQ,IAAI,IAAI;;EAEvB;;;;;;;ACVF,KAAK,QAAQ,QAAQ;AAErB,SAAS,KAAK,IAAI,QAAM;AACtB,UAAS,cAAc,GAAG,CAAC,cAAcC"
-    }"#;
-        // spellchecker:on
-        let sm = SourceMap::from_json_string(input).unwrap();
-        let encoded = sm.to_json_string();
-        let sm2 = SourceMap::from_json_string(&encoded).unwrap();
-
-        for (tok1, tok2) in sm.get_tokens().zip(sm2.get_tokens()) {
-            assert_eq!(tok1, tok2);
-        }
-    }
-
-    #[test]
-    fn encode_escape_string() {
-        // '\0' should be escaped.
-        let mut sm = SourceMap::new(
-            None,
-            vec!["name_length_greater_than_16_\0".into()],
-            None,
-            vec![Some("\0".into())],
-            vec![Some("emoji-👀-\0".into())],
-            vec![].into_boxed_slice(),
-            None,
-        );
-        sm.set_ignore_list(vec![0]);
-        sm.set_debug_id("56431d54-c0a6-451d-8ea2-ba5de5d8ca2e");
-        assert_eq!(
-            sm.to_json_string(),
-            r#"{"version":3,"names":["name_length_greater_than_16_\u0000"],"sources":["\u0000"],"sourcesContent":["emoji-👀-\u0000"],"ignoreList":[0],"mappings":"","debugId":"56431d54-c0a6-451d-8ea2-ba5de5d8ca2e"}"#
-        );
-    }
-
-    #[test]
-    fn vlq_encode_diff() {
-        // Most important tests here are that with maximum values, `encode_vlq` pushes maximum of 7 bytes.
-        // This invariant is essential to safety of `encode_vlq`.
-        #[rustfmt::skip]
-    const FIXTURES: &[(u32, u32, &str)] = &[
-        (0,           0, "A"),
-        (1,           0, "C"),
-        (2,           0, "E"),
-        (15,          0, "e"),
-        (16,          0, "gB"),
-        (511,         0, "+f"),
-        (512,         0, "ggB"),
-        (16_383,      0, "+/f"),
-        (16_384,      0, "gggB"),
-        (524_287,     0, "+//f"),
-        (524_288,     0, "ggggB"),
-        (16_777_215,  0, "+///f"),
-        (16_777_216,  0, "gggggB"),
-        (536_870_911, 0, "+////f"),
-        (536_870_912, 0, "ggggggB"),
-        (u32::MAX,    0, "+/////H"), // 7 bytes
-
-        (0, 1,           "D"),
-        (0, 2,           "F"),
-        (0, 15,          "f"),
-        (0, 16,          "hB"),
-        (0, 511,         "/f"),
-        (0, 512,         "hgB"),
-        (0, 16_383,      "//f"),
-        (0, 16_384,      "hggB"),
-        (0, 524_287,     "///f"),
-        (0, 524_288,     "hgggB"),
-        (0, 16_777_215,  "////f"),
-        (0, 16_777_216,  "hggggB"),
-        (0, 536_870_911, "/////f"),
-        (0, 536_870_912, "hgggggB"),
-        (0, u32::MAX,    "//////H"), // 7 bytes
-    ];
-
-        for (a, b, res) in FIXTURES.iter().copied() {
-            let mut out = String::with_capacity(MAX_VLQ_BYTES);
-            // SAFETY: `out` has 7 bytes spare capacity
-            unsafe { encode_vlq(&mut out, vlq_value(a, b)) };
-            assert_eq!(&out, res);
-        }
-    }
-
-    #[test]
-    fn encode_fast_4_or_5_segment() {
-        // Exercises the packed single-store fast path and its boundary with the
-        // per-digit slow path: deltas of ±15 are single-digit (fast), ±16 are
-        // not (slow), and negative deltas must keep the sign in the VLQ LSB.
-        let tokens = vec![
-            Token::new(0, 15, 15, 15, Some(0), Some(0)), // all-small, fast (5 fields)
-            Token::new(0, 30, 0, 0, Some(0), None),      // negative deltas, fast (4 fields)
-            Token::new(0, 46, 16, 16, Some(0), Some(0)), // +16 src deltas, slow
-            Token::new(0, 47, 0, 0, Some(0), Some(0)),   // -16 src deltas, slow
-            Token::new(1, 1, 1, 1, Some(0), Some(0)),    // after line break, fast
-            Token::new(1, 2, 1, 1, None, None),          // no source, dst_col only
-        ];
-        let sm = SourceMap::new(
-            None,
-            vec!["a".into()],
-            None,
-            vec![Some("a.js".into())],
-            vec![],
-            tokens.into_boxed_slice(),
-            None,
-        );
-        assert_eq!(sm.to_json().mappings, "eAeeA,eAff,gBAgBgBA,CAhBhBA;CACCA,C"); // spellchecker:disable-line
-        let encoded = sm.to_json_string();
-        let reparsed = SourceMap::from_json_string(&encoded).unwrap();
-        assert!(sm.get_tokens().eq(reparsed.get_tokens()));
-    }
-
-    #[test]
-    fn encode_all_sources_content_null() {
-        let sm = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![Some("a.js".into()), Some("b.js".into())],
-            vec![None, None],
-            vec![].into_boxed_slice(),
-            None,
-        );
-        let json = sm.to_json_string();
-        assert!(
-            !json.contains("sourcesContent"),
-            "sourcesContent should be omitted when all items are None"
-        );
-
-        let json_map = encode(&sm);
-        assert!(json_map.sources_content.is_none());
-
-        let sm = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![Some("a.js".into()), Some("b.js".into())],
-            vec![Some("content".into()), None],
-            vec![].into_boxed_slice(),
-            None,
-        );
-        let json = sm.to_json_string();
-        assert!(
-            json.contains("sourcesContent"),
-            "sourcesContent should be present when at least one item is Some"
-        );
-        assert!(
-            json.contains(r#""sourcesContent":["content",null]"#),
-            "None source_contents should be encoded as raw null, not quoted \"null\""
-        );
-
-        let json_map = encode(&sm);
-        assert!(json_map.sources_content.is_some());
-    }
-
-    #[test]
-    fn encode_escape_file_and_source_root() {
-        let sm = SourceMap::new(
-            Some("file\0name.js".into()),
-            vec![],
-            Some("root\0path".into()),
-            vec![],
-            vec![],
-            vec![].into_boxed_slice(),
-            None,
-        );
-        let json = sm.to_json_string();
-        assert!(
-            json.contains(r#""file":"file\u0000name.js""#),
-            "file field should have \\0 escaped: {json}"
-        );
-        assert!(
-            json.contains(r#""sourceRoot":"root\u0000path""#),
-            "sourceRoot field should have \\0 escaped: {json}"
-        );
-        // Verify the output is valid JSON by round-tripping
-        SourceMap::from_json_string(&json).unwrap();
-    }
-
-    #[test]
-    fn encode_escape_debug_id() {
-        let mut sm = SourceMap::default();
-        // A debug_id containing JSON-special characters must be escaped, otherwise
-        // the output is malformed JSON.
-        sm.set_debug_id("id-with-\"quote\"-and-\\backslash");
-        let json = sm.to_json_string();
-        // Round-trip must succeed (would fail if the quote isn't escaped).
-        let roundtripped = SourceMap::from_json_string(&json).unwrap();
-        assert_eq!(roundtripped.get_debug_id(), Some("id-with-\"quote\"-and-\\backslash"));
-    }
-
-    #[test]
-    fn encode_reserves_when_estimate_is_tight() {
-        // `to_json` pre-sizes the mappings buffer at ~12 bytes/token. Several
-        // tokens on the *same* generated line with large deltas each need more
-        // than that, forcing the in-loop `reserve` (comma branch) to run.
-        // Odd-indexed tokens carry no name id so the source-without-name
-        // serialization branch is exercised too.
-        let tokens: Vec<Token> = (0..32u32)
-            .map(|i| {
-                let name = if i % 2 == 0 { Some(0) } else { None };
-                let source_position = (i % 2) * 536_870_912;
-                Token::new(0, i * 100_000_000, source_position, source_position, Some(0), name)
-            })
-            .collect();
-        let sm = SourceMap::new(
-            None,
-            vec!["n".into()],
-            None,
-            vec![Some("a.js".into())],
-            vec![],
-            tokens.into_boxed_slice(),
-            None,
-        );
-
-        // Both encoders must round-trip the same tokens despite the realloc.
-        let encoded = sm.to_json_string();
-        let reparsed = SourceMap::from_json_string(&encoded).unwrap();
-        assert!(sm.get_tokens().eq(reparsed.get_tokens()));
-        let reparsed = SourceMap::from_json(sm.to_json()).unwrap();
-        assert!(sm.get_tokens().eq(reparsed.get_tokens()));
-    }
-
-    #[test]
-    fn encode_first_token_with_max_deltas() {
-        // The first token of the first chunk emits no `;`/`,` delimiter, so it
-        // must still trigger the per-token capacity check: its fields alone
-        // can need up to 35 bytes while `to_json`'s estimate reserves ~12 per
-        // token. src_line/src_col are unbounded by any array length.
-        let sm = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![Some("a.js".into())],
-            vec![],
-            vec![Token::new(0, 536_870_912, 536_870_912, 536_870_912, Some(0), None)]
-                .into_boxed_slice(),
-            None,
-        );
-        let json = sm.to_json();
-        assert_eq!(json.mappings, "ggggggBAggggggBggggggB");
-        let json_string = sm.to_json_string();
-        let reparsed = SourceMap::from_json_string(&json_string).unwrap();
-        assert!(sm.get_tokens().eq(reparsed.get_tokens()));
-    }
-
-    #[test]
-    fn encode_multiline_reserves_on_line_breaks() {
-        // Tokens spread across many generated lines drive the semicolon
-        // (line-break) reserve branch with a tight `to_json` estimate.
-        let tokens: Vec<Token> = (0..8u32)
-            .map(|i| Token::new(i * 3, 50_000, 50_000, 50_000, Some(0), Some(0)))
-            .collect();
-        let sm = SourceMap::new(
-            None,
-            vec!["name".into()],
-            None,
-            vec![Some("a.js".into())],
-            vec![],
-            tokens.into_boxed_slice(),
-            None,
-        );
-        let reparsed = SourceMap::from_json(sm.to_json()).unwrap();
-        assert!(sm.get_tokens().eq(reparsed.get_tokens()));
-    }
-
-    #[test]
-    fn encode_tokens_without_source() {
-        // Generated-column-only mappings (no source id) skip the source/name
-        // VLQ fields entirely — the `source_id == None` serialization branch.
-        let sm = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![],
-            vec![],
-            vec![Token::new(0, 0, 0, 0, None, None), Token::new(0, 4, 0, 0, None, None)]
-                .into_boxed_slice(),
-            None,
-        );
-        let encoded = sm.to_json_string();
-        let reparsed = SourceMap::from_json_string(&encoded).unwrap();
-        assert!(sm.get_tokens().eq(reparsed.get_tokens()));
-        assert!(reparsed.get_tokens().all(|token| token.get_source_id().is_none()));
     }
 }

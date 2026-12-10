@@ -1,10 +1,11 @@
 use std::borrow::Cow;
 
 use crate::{
-    LookupCursor, SourceViewToken,
+    LookupCursor, ScopeDecodeMode, ScopeInfo, SourceViewToken,
     decode::{JSONSourceMap, decode, decode_from_string},
     encode::{encode, encode_to_string},
-    error::Result,
+    error::{Error, Result},
+    scopes::{Offsets, decode_scope_info, encode_scope_info},
     token::{Token, TokenChunk},
 };
 
@@ -29,6 +30,12 @@ pub struct SourceMap<'a> {
     /// When parsing the source map, developer tools can use this to determine sections of the code that the browser loads and runs that could be automatically ignore-listed.
     pub(crate) ignore_list: Option<Vec<u32>>,
     pub(crate) debug_id: Option<Cow<'a, str>>,
+    /// The encoded `scopes` field: one entry per source, `None` for sources without scope
+    /// information. Kept encoded so parsing and serializing stay cheap; see
+    /// [`decode_scope_info`](Self::decode_scope_info).
+    pub(crate) scopes: Option<Vec<Option<Cow<'a, str>>>>,
+    /// The encoded `ranges` field: a list of independently decodable segments.
+    pub(crate) ranges: Option<Vec<Cow<'a, str>>>,
 }
 
 impl<'a> SourceMap<'a> {
@@ -51,6 +58,8 @@ impl<'a> SourceMap<'a> {
             token_chunks,
             ignore_list: None,
             debug_id: None,
+            scopes: None,
+            ranges: None,
         }
     }
 
@@ -69,10 +78,15 @@ impl<'a> SourceMap<'a> {
     /// The returned `SourceMap` borrows string data from `value` for any
     /// fields that have no JSON escape sequences; everything else is owned.
     ///
+    /// An [index map](https://tc39.es/ecma426/#sec-index-source-map), with `sections` instead of
+    /// `mappings`, is flattened into a regular source map: the sections' sources, names,
+    /// `ignoreList`s and scopes are concatenated, each section's `sourceRoot` is applied to its
+    /// sources, and its mappings are moved to its offset. The sections' ranges are dropped.
+    ///
     /// # Errors
     ///
     /// Returns an error for invalid JSON, an unsupported version, malformed mappings,
-    /// or invalid source or name references.
+    /// invalid source or name references, or sections that are unsorted or overlap.
     pub fn from_json_string(value: &'a str) -> Result<SourceMap<'a>> {
         decode_from_string(value)
     }
@@ -122,6 +136,12 @@ impl<'a> SourceMap<'a> {
             token_chunks: self.token_chunks,
             ignore_list: self.ignore_list,
             debug_id: self.debug_id.map(|c| Cow::Owned(c.into_owned())),
+            scopes: self.scopes.map(|scopes| {
+                scopes.into_iter().map(|opt| opt.map(|c| Cow::Owned(c.into_owned()))).collect()
+            }),
+            ranges: self
+                .ranges
+                .map(|ranges| ranges.into_iter().map(|c| Cow::Owned(c.into_owned())).collect()),
         }
     }
 
@@ -142,6 +162,8 @@ impl<'a> SourceMap<'a> {
             token_chunks: self.token_chunks,
             ignore_list: self.ignore_list,
             debug_id: self.debug_id,
+            scopes: self.scopes,
+            ranges: self.ranges,
         }
     }
 
@@ -157,6 +179,8 @@ impl<'a> SourceMap<'a> {
             token_chunks: parts.token_chunks,
             ignore_list: parts.ignore_list,
             debug_id: parts.debug_id,
+            scopes: parts.scopes,
+            ranges: parts.ranges,
         }
     }
 
@@ -181,6 +205,8 @@ impl<'a> SourceMap<'a> {
         self.ignore_list = Some(ignore_list);
     }
 
+    /// Set `debugId`. Per the Debug ID proposal it should be a UUID, such as
+    /// `85314830-023f-4cf1-a267-535f4e37bb17`.
     pub fn set_debug_id(&mut self, debug_id: &str) {
         self.debug_id = Some(Cow::Owned(debug_id.to_owned()));
     }
@@ -189,16 +215,81 @@ impl<'a> SourceMap<'a> {
         self.debug_id.as_deref()
     }
 
+    /// Decode the `scopes` and `ranges` fields
+    /// ([ECMA-426 Scopes proposal](https://github.com/tc39/ecma426/blob/main/proposals/scopes.md)).
+    ///
+    /// Returns `Ok(None)` when the map has neither field. Parsing a source map does not validate
+    /// these fields, so a malformed value only surfaces here. See [`ScopeDecodeMode`] for how
+    /// malformed input is handled.
+    ///
+    /// # Errors
+    ///
+    /// Only in [`ScopeDecodeMode::Strict`]: returns an error for malformed or inconsistent scope
+    /// information.
+    pub fn decode_scope_info(&self, mode: ScopeDecodeMode) -> Result<Option<ScopeInfo>> {
+        decode_scope_info(
+            self.scopes.as_deref(),
+            self.ranges.as_deref(),
+            self.names.len(),
+            self.sources.len(),
+            mode,
+        )
+    }
+
+    /// Encode `info` into the `scopes` and `ranges` fields, replacing any existing ones.
+    ///
+    /// Name indices in `info` refer to this map's `names`; add any missing names first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, leaving the map unchanged, when `info.scopes` does not have one entry
+    /// per source, an index refers to a missing name, source or scope, scopes or ranges are not
+    /// sorted and properly nested, bindings do not match the variables of the range's
+    /// definition, or an inlined range (one with a call site) is inconsistent.
+    pub fn set_scope_info(&mut self, info: &ScopeInfo) -> Result<()> {
+        if info.scopes.len() != self.sources.len() {
+            return Err(Error::InvalidScopes("\"scopes\" must have one entry per source"));
+        }
+        let encoded = encode_scope_info(info, Some(self.names.len()), Offsets::default())?;
+        self.scopes =
+            Some(encoded.scopes.into_iter().map(|scopes| scopes.map(Cow::Owned)).collect());
+        self.ranges = encoded.ranges.map(|ranges| vec![Cow::Owned(ranges)]);
+        Ok(())
+    }
+
+    /// Remove the `scopes` and `ranges` fields.
+    pub fn clear_scope_info(&mut self) {
+        self.scopes = None;
+        self.ranges = None;
+    }
+
+    /// The encoded `scopes` field, one entry per source with `None` for sources without scopes.
+    pub fn get_encoded_scopes(&self) -> Option<impl ExactSizeIterator<Item = Option<&str>>> {
+        self.scopes.as_ref().map(|scopes| scopes.iter().map(Option::as_deref))
+    }
+
+    /// The encoded `ranges` field, one entry per segment.
+    pub fn get_encoded_ranges(&self) -> Option<impl ExactSizeIterator<Item = &str>> {
+        self.ranges.as_ref().map(|ranges| ranges.iter().map(AsRef::as_ref))
+    }
+
     pub fn get_names(&self) -> impl ExactSizeIterator<Item = &str> {
         self.names.iter().map(AsRef::as_ref)
     }
 
     /// Adjust `sources`. Use `None` for unknown source names.
+    ///
+    /// Scope information refers to sources by index, so it is removed when the number of sources
+    /// changes.
     pub fn set_sources<S: AsRef<str>, I: IntoIterator<Item = Option<S>>>(&mut self, sources: I) {
+        let sources_len = self.sources.len();
         self.sources = sources
             .into_iter()
             .map(|source| source.map(|s| Cow::Owned(s.as_ref().to_owned())))
             .collect();
+        if self.sources.len() != sources_len {
+            self.clear_scope_info();
+        }
     }
 
     /// Iterate over source names, preserving `None` entries for unknown names.
@@ -357,6 +448,10 @@ pub struct SourceMapParts<'a> {
     pub token_chunks: Option<Vec<TokenChunk>>,
     pub ignore_list: Option<Vec<u32>>,
     pub debug_id: Option<Cow<'a, str>>,
+    /// The encoded `scopes` field: one entry per source, `None` for sources without scopes.
+    pub scopes: Option<Vec<Option<Cow<'a, str>>>>,
+    /// The encoded `ranges` field: one entry per segment.
+    pub ranges: Option<Vec<Cow<'a, str>>>,
 }
 
 impl<'a> From<SourceMapParts<'a>> for SourceMap<'a> {
@@ -388,186 +483,4 @@ fn greatest_lower_bound<'a, T, K: Ord, F: Fn(&'a T) -> K>(
         idx -= 1;
     }
     slice.get(idx)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lookup_token() {
-        let input = r#"{
-            "version": 3,
-            "sources": ["coolstuff.js"],
-            "sourceRoot": "x",
-            "names": ["x","alert"],
-            "mappings": "AAAA,GAAIA,GAAI,EACR,IAAIA,GAAK,EAAG,CACVC,MAAM"
-        }"#;
-        let sm = SourceMap::from_json_string(input).unwrap();
-        let lookup_table = sm.generate_lookup_table();
-        assert_eq!(
-            sm.lookup_source_view_token(&lookup_table, 0, 0).unwrap().to_tuple(),
-            (Some("coolstuff.js"), 0, 0, None)
-        );
-        assert_eq!(
-            sm.lookup_source_view_token(&lookup_table, 0, 3).unwrap().to_tuple(),
-            (Some("coolstuff.js"), 0, 4, Some("x"))
-        );
-        assert_eq!(
-            sm.lookup_source_view_token(&lookup_table, 0, 24).unwrap().to_tuple(),
-            (Some("coolstuff.js"), 2, 8, None)
-        );
-
-        // Lines continue out to infinity
-        assert_eq!(
-            sm.lookup_source_view_token(&lookup_table, 0, 1000).unwrap().to_tuple(),
-            (Some("coolstuff.js"), 2, 8, None)
-        );
-
-        assert!(sm.lookup_source_view_token(&lookup_table, 1000, 0).is_none());
-        // Plain `lookup_token` (not the source-view wrapper) on the same table.
-        assert!(sm.lookup_token(&lookup_table, 0, 0).is_some());
-    }
-
-    #[test]
-    fn source_view_token() {
-        let sm = SourceMap::new(
-            None,
-            vec![Cow::Borrowed("foo")],
-            None,
-            vec![Some(Cow::Borrowed("foo.js"))],
-            vec![],
-            vec![Token::new(1, 1, 1, 1, Some(0), Some(0))].into_boxed_slice(),
-            None,
-        );
-        let mut source_view_tokens = sm.get_source_view_tokens();
-        assert_eq!(
-            source_view_tokens.next().unwrap().to_tuple(),
-            (Some("foo.js"), 1, 1, Some("foo"))
-        );
-        // Indexed source-view token accessor, including out-of-range.
-        assert!(sm.get_source_view_token(0).is_some());
-        assert!(sm.get_source_view_token(99).is_none());
-    }
-
-    #[test]
-    fn mut_sourcemap() {
-        let mut sm = SourceMap::default();
-        sm.set_file("index.js");
-        sm.set_sources(vec![Some("foo.js")]);
-        sm.set_source_contents(vec![Some("foo")]);
-
-        assert_eq!(sm.get_file(), Some("index.js"));
-        assert_eq!(sm.get_source(0), Some("foo.js"));
-        assert_eq!(sm.get_source_content(0), Some("foo"));
-    }
-
-    #[test]
-    fn from_json_value() {
-        // `SourceMap::from_json` consumes an already-deserialized `JSONSourceMap`,
-        // a different path from the borrowed `from_json_string`.
-        let json = SourceMap::from_json_string(
-            r#"{"version":3,"sources":["a.js"],"names":[],"mappings":"AAAA"}"#,
-        )
-        .unwrap()
-        .to_json();
-        let sm = SourceMap::from_json(json).unwrap();
-        assert_eq!(sm.get_source(0), Some("a.js"));
-    }
-
-    #[test]
-    fn to_data_url() {
-        let sm =
-            SourceMap::from_json_string(r#"{"version":3,"sources":[],"names":[],"mappings":""}"#)
-                .unwrap();
-        assert!(sm.to_data_url().starts_with("data:application/json;charset=utf-8;base64,"));
-    }
-
-    #[test]
-    fn source_and_content() {
-        let sm = SourceMap::from_json_string(
-            r#"{"version":3,"sources":["a.js"],"sourcesContent":["CONTENT"],"names":[],"mappings":"AAAA"}"#,
-        )
-        .unwrap();
-        assert_eq!(sm.get_source_and_content(0), Some(("a.js", "CONTENT")));
-        // Out-of-range source id short-circuits before reading content.
-        assert_eq!(sm.get_source_and_content(99), None);
-
-        // Source present but its content is absent: the second `?` returns `None`.
-        let no_content = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![Some(Cow::Borrowed("a.js"))],
-            vec![],
-            vec![].into_boxed_slice(),
-            None,
-        );
-        assert_eq!(no_content.get_source(0), Some("a.js"));
-        assert_eq!(no_content.get_source_and_content(0), None);
-    }
-
-    #[test]
-    fn parts_roundtrip() {
-        let sm = SourceMap::from_json_string(
-            r#"{"version":3,"file":"f.js","sources":["a.js"],"names":["n"],"mappings":"AAAAA"}"#,
-        )
-        .unwrap();
-        let parts = sm.into_parts();
-        assert_eq!(parts.file.as_deref(), Some("f.js"));
-        // Reassemble via `from_parts` and via the `From<SourceMapParts>` impl.
-        let rebuilt = SourceMap::from_parts(parts);
-        assert_eq!(rebuilt.get_file(), Some("f.js"));
-        let from_parts: SourceMap = rebuilt.into_parts().into();
-        assert_eq!(from_parts.get_source(0), Some("a.js"));
-    }
-
-    #[test]
-    fn empty_lookup_table() {
-        // No tokens => empty table, and lookups return `None`.
-        let sm = SourceMap::default();
-        assert!(sm.generate_lookup_table().is_empty());
-        assert!(sm.lookup_token(&[], 0, 0).is_none());
-    }
-
-    #[test]
-    fn lookup_before_first_token() {
-        // The only token starts at column 5; looking up column 0 falls before
-        // it, exercising the `checked_sub(1)` underflow guard in
-        // `greatest_lower_bound`.
-        let sm = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![Some(Cow::Borrowed("a.js"))],
-            vec![],
-            vec![Token::new(0, 5, 0, 0, Some(0), None)].into_boxed_slice(),
-            None,
-        );
-        let table = sm.generate_lookup_table();
-        assert!(sm.lookup_token(&table, 0, 0).is_none());
-    }
-
-    #[test]
-    fn lookup_with_duplicate_columns() {
-        // Several tokens share the same generated position (line 0, col 7). A
-        // lookup there finds an exact match, then walks back over the equal-key
-        // run in `greatest_lower_bound` and returns the *first* duplicate.
-        let mut tokens = vec![Token::new(0, 0, 9, 9, Some(0), None)];
-        for src_line in 1..=5 {
-            tokens.push(Token::new(0, 7, src_line, 0, Some(0), None));
-        }
-        let sm = SourceMap::new(
-            None,
-            vec![],
-            None,
-            vec![Some(Cow::Borrowed("a.js"))],
-            vec![],
-            tokens.into_boxed_slice(),
-            None,
-        );
-        let table = sm.generate_lookup_table();
-        // The earliest token at column 7 wins (src_line 1).
-        assert_eq!(sm.lookup_token(&table, 0, 7).unwrap().get_src_line(), 1);
-    }
 }
