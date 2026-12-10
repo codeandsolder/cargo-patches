@@ -1,5 +1,18 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index aabe121..8278c3f 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -50,7 +50,7 @@ pollster = "1.0.3"
+ usvg = { default-features = false, features = ["svgz", "text"], version = "0.50.0" }
+ vello_common = { default-features = false, version = "0.5.0" }
+ vello_gpu = { default-features = false, version = "0.5.0" }
+-wgpu = { default-features = false, version = "30.0.2" }
++wgpu = { default-features = false, version = "31.0.1" }
+ 
+ [workspace.lints]
+ # LINEBENDER LINT SET - Cargo.toml - v7
 diff --git a/imaging/src/render.rs b/imaging/src/render.rs
-index e99fc069a3a9e1539bcd53a1aa5853e4545b6eeb..a92e20e8d652da8b986518c00247f98ae358e511 100644
+index e99fc06..a92e20e 100644
 --- a/imaging/src/render.rs
 +++ b/imaging/src/render.rs
 @@ -302,6 +302,14 @@ impl ImageBufferFormat {
@@ -35,8 +48,84 @@ index e99fc069a3a9e1539bcd53a1aa5853e4545b6eeb..a92e20e8d652da8b986518c00247f98a
      }
  }
  
+diff --git a/imaging_skia/src/gpu_readback.rs b/imaging_skia/src/gpu_readback.rs
+index fca64ee..433ebb8 100644
+--- a/imaging_skia/src/gpu_readback.rs
++++ b/imaging_skia/src/gpu_readback.rs
+@@ -212,5 +212,6 @@ pub(crate) fn create_texture(
+             | wgpu::TextureUsages::TEXTURE_BINDING
+             | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+diff --git a/imaging_skia/src/tests.rs b/imaging_skia/src/tests.rs
+index b48e3b4..c9a448d 100644
+--- a/imaging_skia/src/tests.rs
++++ b/imaging_skia/src/tests.rs
+@@ -624,6 +624,7 @@ fn gpu_render_target_texture(device: &wgpu::Device, width: u32, height: u32) ->
+         format: wgpu::TextureFormat::Rgba8Unorm,
+         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+ 
+diff --git a/imaging_vello/Cargo.toml b/imaging_vello/Cargo.toml
+index 5652731..ce1f73f 100644
+--- a/imaging_vello/Cargo.toml
++++ b/imaging_vello/Cargo.toml
+@@ -15,7 +15,7 @@ imaging = { features = ["std"], workspace = true }
+ imaging_wgpu = { default-features = false, workspace = true }
+ kurbo = { default-features = true, workspace = true }
+ peniko = { default-features = true, workspace = true }
+-vello = { default-features = false, features = ["wgpu"], version = "0.12.1" }
++vello = { default-features = false, features = ["wgpu"], version = "0.12.1", path = "../../vello" }
+ 
+ [dev-dependencies]
+ pollster.workspace = true
+diff --git a/imaging_vello/src/lib.rs b/imaging_vello/src/lib.rs
+index 77da6b7..5e6935b 100644
+--- a/imaging_vello/src/lib.rs
++++ b/imaging_vello/src/lib.rs
+@@ -788,6 +788,7 @@ mod tests {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         };
+         let texture = device.create_texture(&descriptor);
+         let write = |pixel: [u8; 4]| {
+@@ -1046,6 +1047,7 @@ mod tests {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let native = renderer.encode_scene(&scene, 32, 32).unwrap();
+@@ -1090,6 +1092,7 @@ mod tests {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let mut source = &scene;
+diff --git a/imaging_vello/src/wgpu_support.rs b/imaging_vello/src/wgpu_support.rs
+index 943ae1b..d8c6ccf 100644
+--- a/imaging_vello/src/wgpu_support.rs
++++ b/imaging_vello/src/wgpu_support.rs
+@@ -211,6 +211,7 @@ pub(crate) fn create_texture(device: &wgpu::Device, width: u32, height: u32) ->
+             | wgpu::TextureUsages::TEXTURE_BINDING
+             | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+ 
 diff --git a/imaging_vello_cpu/Cargo.toml b/imaging_vello_cpu/Cargo.toml
-index 6844c18193f583b1c8dcf0d10797facc658c1d8d..2e2603e8c33989945c40dc39c5a28c41817bef80 100644
+index 6844c18..2e2603e 100644
 --- a/imaging_vello_cpu/Cargo.toml
 +++ b/imaging_vello_cpu/Cargo.toml
 @@ -17,7 +17,7 @@ imaging.workspace = true
@@ -49,7 +138,7 @@ index 6844c18193f583b1c8dcf0d10797facc658c1d8d..2e2603e8c33989945c40dc39c5a28c41
  [lints]
  workspace = true
 diff --git a/imaging_vello_hybrid/Cargo.toml b/imaging_vello_hybrid/Cargo.toml
-index 93b9bde4d65f94d2f3d85932ed04aa254c6f7a87..5e40e56ec076a7357ec2ec990f0885271ab3b215 100644
+index 93b9bde..5e40e56 100644
 --- a/imaging_vello_hybrid/Cargo.toml
 +++ b/imaging_vello_hybrid/Cargo.toml
 @@ -11,11 +11,12 @@ keywords = ["gpu", "graphics", "imaging", "rendering", "vello"]
@@ -67,7 +156,7 @@ index 93b9bde4d65f94d2f3d85932ed04aa254c6f7a87..5e40e56ec076a7357ec2ec990f088527
  vello_gpu = { features = ["all_shader_features", "text", "wgpu"], workspace = true }
  wgpu = { features = [
 diff --git a/imaging_vello_hybrid/src/image_registry.rs b/imaging_vello_hybrid/src/image_registry.rs
-index e21c89940ec599186618e23b7bfe3f19285a5478..50968ad56cf5fe34ee6cbcb5388daedeeb0f6cbd 100644
+index e21c899..b6d678d 100644
 --- a/imaging_vello_hybrid/src/image_registry.rs
 +++ b/imaging_vello_hybrid/src/image_registry.rs
 @@ -87,10 +87,15 @@ pub(crate) struct HybridImageUploadSession<'a> {
@@ -134,7 +223,15 @@ index e21c89940ec599186618e23b7bfe3f19285a5478..50968ad56cf5fe34ee6cbcb5388daede
                  depth_or_array_layers: 1,
              },
              mip_level_count: 1,
-@@ -139,7 +175,7 @@ impl HybridImageUploadSession<'_> {
+@@ -128,6 +164,7 @@ impl HybridImageUploadSession<'_> {
+             format: wgpu::TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let image = Arc::new(ImageTexture {
+             binding: ImageTextureBinding::View(
+@@ -139,7 +176,7 @@ impl HybridImageUploadSession<'_> {
              RegisteredImage {
                  key,
                  texture: Arc::clone(&image),
@@ -143,7 +240,7 @@ index e21c89940ec599186618e23b7bfe3f19285a5478..50968ad56cf5fe34ee6cbcb5388daede
              },
              pixmap,
              texture,
-@@ -163,8 +199,10 @@ impl HybridImageUploadSession<'_> {
+@@ -163,8 +200,10 @@ impl HybridImageUploadSession<'_> {
                  },
                  texture.size(),
              );
@@ -156,7 +253,7 @@ index e21c89940ec599186618e23b7bfe3f19285a5478..50968ad56cf5fe34ee6cbcb5388daede
          }
          self.queue.submit([]);
      }
-@@ -172,7 +210,7 @@ impl HybridImageUploadSession<'_> {
+@@ -172,7 +211,7 @@ impl HybridImageUploadSession<'_> {
  
  #[derive(Debug)]
  struct RegisteredImage {
@@ -166,7 +263,7 @@ index e21c89940ec599186618e23b7bfe3f19285a5478..50968ad56cf5fe34ee6cbcb5388daede
      bytes: u64,
  }
 diff --git a/imaging_vello_hybrid/src/lib.rs b/imaging_vello_hybrid/src/lib.rs
-index a103f435c9123763e02ce8e2d48c8bfd898cd95e..d138b779df7bbc33a1fed1304b821dfac6255f83 100644
+index a103f43..c200f66 100644
 --- a/imaging_vello_hybrid/src/lib.rs
 +++ b/imaging_vello_hybrid/src/lib.rs
 @@ -246,6 +246,9 @@ use crate::wgpu_support::{
@@ -305,8 +402,48 @@ index a103f435c9123763e02ce8e2d48c8bfd898cd95e..d138b779df7bbc33a1fed1304b821dfa
              &texture_view,
              u32::from(target_width),
              u32::from(target_height),
+@@ -1064,6 +1112,7 @@ mod tests {
+                 format,
+                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                 view_formats: &[],
++                texture_binding_view_dimension: None,
+             });
+             queue.write_texture(
+                 texture.as_image_copy(),
+@@ -1170,6 +1219,7 @@ mod tests {
+                 | wgpu::TextureUsages::COPY_SRC
+                 | wgpu::TextureUsages::COPY_DST,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         };
+         let texture = device.create_texture(&descriptor);
+         let write = |pixel: [u8; 4]| {
+@@ -1699,6 +1749,7 @@ mod tests {
+             format: TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let native = renderer.encode_scene(&scene, 24, 24).unwrap();
+@@ -1746,6 +1797,7 @@ mod tests {
+             format: TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let native = renderer.encode_scene(&scene, 24, 24).unwrap();
+@@ -1791,6 +1843,7 @@ mod tests {
+             format: TextureFormat::Rgba8Unorm,
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
++            texture_binding_view_dimension: None,
+         });
+         let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+         let mut source = &scene;
 diff --git a/imaging_vello_hybrid/src/scene_sink.rs b/imaging_vello_hybrid/src/scene_sink.rs
-index 220480c1f457a20775b3c9b1d42ec7606879f82f..9babc40530d59f98d04de30ad83fb2fdf6aa6bba 100644
+index 220480c..9babc40 100644
 --- a/imaging_vello_hybrid/src/scene_sink.rs
 +++ b/imaging_vello_hybrid/src/scene_sink.rs
 @@ -15,6 +15,7 @@ use imaging::{
@@ -521,9 +658,21 @@ index 220480c1f457a20775b3c9b1d42ec7606879f82f..9babc40530d59f98d04de30ad83fb2fd
                  }
              }
          };
+diff --git a/imaging_vello_hybrid/src/wgpu_support.rs b/imaging_vello_hybrid/src/wgpu_support.rs
+index 10fa4a3..47b485a 100644
+--- a/imaging_vello_hybrid/src/wgpu_support.rs
++++ b/imaging_vello_hybrid/src/wgpu_support.rs
+@@ -246,6 +246,7 @@ pub(crate) fn create_texture(device: &wgpu::Device, width: u32, height: u32) ->
+             | wgpu::TextureUsages::TEXTURE_BINDING
+             | wgpu::TextureUsages::COPY_SRC,
+         view_formats: &[],
++        texture_binding_view_dimension: None,
+     })
+ }
+ 
 diff --git a/imaging_vello_hybrid/tests/glyph_atlas.rs b/imaging_vello_hybrid/tests/glyph_atlas.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..466b4c6b65de4095ee1fe2571379b5d91d8dabbd
+index 0000000..466b4c6
 --- /dev/null
 +++ b/imaging_vello_hybrid/tests/glyph_atlas.rs
 @@ -0,0 +1,317 @@
@@ -845,7 +994,7 @@ index 0000000000000000000000000000000000000000..466b4c6b65de4095ee1fe2571379b5d9
 +    );
 +}
 diff --git a/imaging_wgpu/src/lib.rs b/imaging_wgpu/src/lib.rs
-index 82f2ee96d59803e08e7335dd8e23eae7c4550bca..d5ede04371732535aa45e108773f1789fe9f4c8e 100644
+index 82f2ee9..d5ede04 100644
 --- a/imaging_wgpu/src/lib.rs
 +++ b/imaging_wgpu/src/lib.rs
 @@ -12,7 +12,7 @@
@@ -877,7 +1026,7 @@ index 82f2ee96d59803e08e7335dd8e23eae7c4550bca..d5ede04371732535aa45e108773f1789
  
 diff --git a/test_assets/fonts/Atlas-fixtures.md b/test_assets/fonts/Atlas-fixtures.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..92586d0dc608c14d67c9357af644a807974dc7e2
+index 0000000..92586d0
 --- /dev/null
 +++ b/test_assets/fonts/Atlas-fixtures.md
 @@ -0,0 +1,11 @@
