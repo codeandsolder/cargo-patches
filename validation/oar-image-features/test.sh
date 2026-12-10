@@ -73,15 +73,19 @@ fn indra_api_is_available_when_selected() {
 RS
 
 raw=$(cargo tree --locked --no-default-features -e normal,build --prefix none --format '{p}')
-if printf '%s\n' "$raw" | rg '^(png|fdeflate|miniz_oxide|zune-jpeg|flate2|zip|tokenizers|onig|onig_sys|paste|unicode-bidi) v'; then
+if printf '%s\n' "$raw" | rg '^(png|fdeflate|miniz_oxide|zune-jpeg|flate2|zip|tokenizers|onig|onig_sys|paste) v'; then
     echo 'Raw RGB configuration must not compile image codecs or Miniz' >&2
     exit 1
 fi
 narrow=$(cargo tree --locked -e normal,build --prefix none --format '{p}')
-if printf '%s\n' "$narrow" | rg '^(rav1e|ravif|exr|gif|tiff|zune-jpeg|ab_glyph|owned_ttf_parser|ttf-parser|rustdct|zip|tokenizers|onig|onig_sys|paste|unicode-bidi) v'; then
+if printf '%s\n' "$narrow" | rg '^(rav1e|ravif|exr|gif|tiff|zune-jpeg|ab_glyph|owned_ttf_parser|ttf-parser|rustdct|zip|tokenizers|onig|onig_sys|paste) v'; then
     echo 'Unused image codec or imageproc subsystem in narrow graph' >&2
     exit 1
 fi
+# The 0.11.2 ordinary recognition path now converts visual RTL to logical order.
+for graph in "$raw" "$narrow"; do
+    printf '%s\n' "$graph" | rg '^unicode-bidi v' >/dev/null
+done
 printf '%s\n' "$narrow" | rg '^png v' >/dev/null
 printf '%s\n' "$narrow" | rg '^rayon v' >/dev/null
 full=$(cargo tree --locked --features full-formats -e normal,build --prefix none --format '{p}')
@@ -96,7 +100,7 @@ cargo test --locked --no-default-features --test image_features
 cargo test --locked --test image_features
 formula=$(cargo tree --locked --no-default-features --features formula-recognition -e normal,build --prefix none --format '{p}')
 printf '%s\n' "$formula" | rg '^tokenizers v' >/dev/null
-if printf '%s\n' "$formula" | rg '^(zip|unicode-bidi) v'; then
+if printf '%s\n' "$formula" | rg '^zip v'; then
     echo 'Formula recognition must not enable Indra' >&2
     exit 1
 fi

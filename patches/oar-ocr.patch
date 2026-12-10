@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 325a7b1..3d82c3f 100644
+index 325a7b1..fee2439 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -44,10 +44,16 @@ coreml = ["oar-ocr-core/coreml"]
@@ -14,7 +14,7 @@ index 325a7b1..3d82c3f 100644
  directml = ["oar-ocr-core/directml"]
  download-binaries = ["oar-ocr-core/download-binaries"]
 +formula-recognition = ["oar-ocr-core/formula-recognition"]
-+indra = ["dep:zip", "dep:unicode-bidi"]
++indra = ["dep:zip"]
 +image-formats = ["image/default-formats", "oar-ocr-core/image-formats"]
  openvino = ["oar-ocr-core/openvino"]
  simd = ["oar-ocr-core/simd"]
@@ -54,15 +54,7 @@ index 325a7b1..3d82c3f 100644
  
  [dependencies.nalgebra]
  version = "0.35"
-@@ -160,6 +173,7 @@ version = "0.1"
- 
- [dependencies.unicode-bidi]
- version = "0.3.18"
-+optional = true
- 
- [dependencies.unicode-normalization]
- version = "0.1.25"
-@@ -171,7 +185,8 @@ default-features = false
+@@ -171,7 +184,8 @@ default-features = false
  
  [dependencies.zip]
  version = "9.5"
