@@ -1,14 +1,14 @@
 // Copyright 2026 the Imaging Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `imaging`: backend-agnostic 2D imaging recording + streaming API.
+//! Draw and render 2D graphics across CPU and GPU backends.
 //!
-//! `imaging` has two primary workflows:
-//! - Painting: stream borrowed commands into any [`PaintSink`] with [`Painter`].
-//! - Recording: retain an owned command stream in [`record::Scene`] for validation and replay.
+//! Use the same drawing API with renderer crates for Skia, Vello, and tiny-skia. Stream
+//! borrowed commands into a renderer with [`Painter`] and [`PaintSink`], or retain a
+//! [`record::Scene`] for validation, diagnostics, and replay.
 //!
-//! Start with [`guide::learning_path`] for runnable examples. Use [`guide::mental_model`] to
-//! understand the command stream and [`guide::backends`] to choose a renderer.
+//! Start with [`guide::learning_path`] for runnable examples. Use [`guide::backends`] to
+//! choose a renderer and [`guide::mental_model`] to understand the command stream.
 //!
 //! The root of the crate is intentionally focused on the streaming surface and the shared drawing
 //! vocabulary. Retained scene data and low-level recording payloads live under [`record`].
@@ -76,7 +76,7 @@
 //! `no_std` builds, disable default features and enable `libm`:
 //!
 //! ```toml
-//! imaging = { version = "0.0.1", default-features = false, features = ["libm"] }
+//! imaging = { version = "0.0.2", default-features = false, features = ["libm"] }
 //! ```
 //!
 //! Images use [`ImageBrush`] and [`ImageBrushRef`] throughout fills, strokes, glyph runs, and
@@ -99,7 +99,7 @@ mod brush;
 pub mod diagnostics;
 #[cfg(doc)]
 pub mod guide {
-    //! Guides to the command stream, retained scenes, and workspace backends.
+    //! Guides to drawing, rendering, and capturing scenes.
 
     #[doc = include_str!("guide/learning_path.md")]
     pub mod learning_path {}
@@ -109,6 +109,9 @@ pub mod guide {
 
     #[doc = include_str!("guide/backends.md")]
     pub mod backends {}
+
+    #[doc = include_str!("guide/captures.md")]
+    pub mod captures {}
 }
 pub mod filter;
 mod image;
@@ -265,23 +268,28 @@ impl BlurredRoundedRect {
 /// Canvas-style compositing state.
 ///
 /// This corresponds to HTML Canvas 2D's `globalCompositeOperation` (blend) plus `globalAlpha`
-/// (alpha), applied per draw.
+/// (alpha), applied per draw. The [Canvas `globalAlpha` specification] accepts finite values
+/// in `0..=1` and ignores invalid assignments. Imaging preserves the supplied alpha in each
+/// command and reports invalid values during validation.
+///
+/// [Canvas `globalAlpha` specification]: https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-globalalpha
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Composite {
     /// Blend mode used by the draw.
     pub blend: BlendMode,
-    /// Alpha multiplier in `0..=1`.
+    /// Alpha multiplier. Validation requires a finite value in `0..=1`.
     pub alpha: f32,
 }
 
 impl Composite {
-    /// Create compositing state with a blend mode and alpha multiplier.
+    /// Create compositing state, preserving the supplied alpha for validation.
+    ///
+    /// An alpha outside `0..=1` or a NaN produces
+    /// [`ValidationErrorKind::InvalidAlpha`](crate::validation::ValidationErrorKind::InvalidAlpha)
+    /// when the command is validated.
     #[inline]
-    pub fn new(blend: BlendMode, alpha: f32) -> Self {
-        Self {
-            blend,
-            alpha: alpha.clamp(0.0, 1.0),
-        }
+    pub const fn new(blend: BlendMode, alpha: f32) -> Self {
+        Self { blend, alpha }
     }
 }
 

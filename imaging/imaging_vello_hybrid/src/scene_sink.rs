@@ -8,10 +8,10 @@ use crate::{
 };
 use glifo::Glyph as VelloGlyph;
 use imaging::{
-    BlurredRoundedRect, ClipRef, Composite, FillRef, GeometryRef, GlyphRunRef, GroupRef, MaskMode,
-    PaintSink, StrokeRef,
+    BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, GeometryRef, GlyphRunRef,
+    GroupRef, MaskMode, PaintSink, StrokeRef,
     filter::FilterEffectsRef,
-    record::{Scene, replay_transformed},
+    record::{ContextNote, Scene, replay_transformed},
 };
 use kurbo::{Affine, Shape as _};
 use peniko::{Brush, ImageBrush, Style};
@@ -34,13 +34,21 @@ pub struct VelloHybridSceneSink<'a> {
     image_upload: Option<HybridImageUploadSession<'a>>,
     tolerance: f64,
     error: Option<Error>,
+    context_trace: Option<ContextTrace>,
     layer_stack: Vec<LayerFrame>,
+}
+
+#[derive(Debug, Default)]
+struct ContextTrace {
+    active: Vec<ContextNote>,
+    failure: Vec<ContextNote>,
 }
 
 #[derive(Debug)]
 struct PendingMask {
     scene: Scene,
     transform: Affine,
+    entry_contexts: Vec<ContextNote>,
 }
 
 #[derive(Debug)]
@@ -149,6 +157,7 @@ impl<'a> VelloHybridSceneSink<'a> {
             image_upload: None,
             tolerance: 0.1,
             error: None,
+            context_trace: None,
             layer_stack: Vec::new(),
         }
     }
@@ -185,6 +194,7 @@ impl<'a> VelloHybridSceneSink<'a> {
             image_upload: Some(image_upload),
             tolerance: 0.1,
             error: None,
+            context_trace: None,
             layer_stack: Vec::new(),
         }
     }
@@ -203,7 +213,21 @@ impl<'a> VelloHybridSceneSink<'a> {
     ///
     /// A failed recording clears the scene and releases its image references. Dropping the
     /// sink without calling this method also discards the recording.
-    pub fn finish(mut self) -> Result<(), Error> {
+    pub fn finish(self) -> Result<(), Error> {
+        self.finish_impl(None)
+    }
+
+    pub(crate) fn enable_context_trace(&mut self) {
+        self.context_trace = Some(ContextTrace::default());
+    }
+
+    pub(crate) fn finish_impl(
+        mut self,
+        error_contexts: Option<&mut Vec<ContextNote>>,
+    ) -> Result<(), Error> {
+        if let (Some(contexts), Some(trace)) = (error_contexts, self.context_trace.take()) {
+            *contexts = trace.failure;
+        }
         let result = if let Some(err) = self.error.take() {
             Err(err)
         } else if !self.layer_stack.is_empty() {
@@ -234,7 +258,21 @@ impl<'a> VelloHybridSceneSink<'a> {
 
     fn set_error_once(&mut self, err: Error) {
         if self.error.is_none() {
+            if let Some(trace) = &mut self.context_trace {
+                trace.failure.clone_from(&trace.active);
+            }
             self.error = Some(err);
+        }
+    }
+
+    fn replay_mask(&mut self, mask: PendingMask) {
+        let previous_contexts = self
+            .context_trace
+            .as_mut()
+            .map(|trace| std::mem::replace(&mut trace.active, mask.entry_contexts));
+        replay_transformed(&mask.scene, self, mask.transform);
+        if let (Some(trace), Some(previous)) = (&mut self.context_trace, previous_contexts) {
+            trace.active = previous;
         }
     }
 
@@ -538,6 +576,7 @@ fn filter_to_vello(filter: imaging::Filter) -> Result<VelloFilter, Error> {
         imaging::Filter::Blur {
             std_deviation_x,
             std_deviation_y,
+            edge_mode,
         } => {
             let (sigma_x, sigma_y) = (std_deviation_x as f32, std_deviation_y as f32);
             // Native blur planning computes its variance in f32.
@@ -547,7 +586,11 @@ fn filter_to_vello(filter: imaging::Filter) -> Result<VelloFilter, Error> {
             FilterPrimitive::GaussianBlur {
                 std_deviation_x: sigma_x,
                 std_deviation_y: sigma_y,
-                edge_mode: EdgeMode::None,
+                edge_mode: match edge_mode {
+                    imaging::filter::EdgeMode::None => EdgeMode::None,
+                    imaging::filter::EdgeMode::Duplicate => EdgeMode::Duplicate,
+                    imaging::filter::EdgeMode::Wrap => EdgeMode::Wrap,
+                },
             }
         }
         imaging::Filter::DropShadow {
@@ -581,19 +624,50 @@ fn filter_to_vello(filter: imaging::Filter) -> Result<VelloFilter, Error> {
             }
             FilterPrimitive::Offset { dx, dy }
         }
+        imaging::Filter::ColorMatrix { .. } => return Err(Error::UnsupportedFilter),
     };
     Ok(VelloFilter::from_primitive(primitive))
 }
 
 impl PaintSink for VelloHybridSceneSink<'_> {
+    fn push_context(&mut self, context: ContextRef<'_>) {
+        if let Some(trace) = &mut self.context_trace {
+            trace.active.push(ContextNote::from(context));
+        }
+    }
+
+    fn pop_context(&mut self) {
+        if let Some(trace) = &mut self.context_trace {
+            trace.active.pop();
+        }
+    }
+
     fn push_clip(&mut self, clip: ClipRef<'_>) {
         if self.error.is_some() {
             return;
         }
-        let (xf, path, fill_rule) = self.clip_to_path(clip);
-        self.scene.set_transform(xf);
-        self.scene.set_fill_rule(fill_rule);
-        self.scene.push_clip_path(&path);
+        // Vello intersects rectangular clips geometrically. Fractional clip edges
+        // need the path route to preserve their accumulated antialiasing coverage.
+        if let ClipRef::Fill {
+            transform,
+            shape: GeometryRef::Rect(rect),
+            fill_rule,
+        } = clip
+            && matches!(transform.as_coeffs(), [_, 0.0, 0.0, ..])
+            && {
+                let bounds = transform.transform_rect_bbox(rect);
+                bounds.is_finite() && bounds == bounds.round()
+            }
+        {
+            self.scene.set_transform(transform);
+            self.scene.set_fill_rule(fill_rule);
+            self.scene.push_clip_rect(&rect);
+        } else {
+            let (transform, path, fill_rule) = self.clip_to_path(clip);
+            self.scene.set_transform(transform);
+            self.scene.set_fill_rule(fill_rule);
+            self.scene.push_clip_path(&path);
+        }
         self.layer_stack.push(LayerFrame::Clip);
     }
 
@@ -656,7 +730,7 @@ impl PaintSink for VelloHybridSceneSink<'_> {
         self.scene.set_transform(Affine::IDENTITY);
         let filter_layers = filters.len();
         for filter in filters.into_iter().rev() {
-            let flood = matches!(filter.graph.primitives[0], FilterPrimitive::Flood { .. });
+            let flood = matches!(filter.graph.primitives()[0], FilterPrimitive::Flood { .. });
             self.scene.push_filter_layer(filter);
             if flood {
                 // Flood has no source dependency. Seed full-surface bounds even for empty content.
@@ -678,6 +752,10 @@ impl PaintSink for VelloHybridSceneSink<'_> {
                 Box::new(PendingMask {
                     scene: mask.mask.scene.clone(),
                     transform: mask.transform,
+                    entry_contexts: self
+                        .context_trace
+                        .as_ref()
+                        .map_or_else(Vec::new, |trace| trace.active.clone()),
                 })
             }),
         });
@@ -703,7 +781,7 @@ impl PaintSink for VelloHybridSceneSink<'_> {
             // participates in DestIn. Converting individual draws changes blend semantics.
             self.scene.set_transform(Affine::IDENTITY);
             self.scene.push_blend_layer(peniko::Compose::DestIn.into());
-            replay_transformed(&mask.scene, self, mask.transform);
+            self.replay_mask(*mask);
             self.scene.pop_layer();
         }
         self.scene.pop_layer();
@@ -830,6 +908,50 @@ mod tests {
     use imaging::{Filter, MaskMode, MaskRef, record};
     use peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
     use std::sync::Arc;
+
+    #[test]
+    fn traces_deferred_mask_failure_at_group_entry() {
+        use imaging::{
+            ExternalImage, Painter, SourceLocationRef,
+            record::{AppliedMask, Group, Mask, replay},
+        };
+
+        let outer = ContextRef::widget(72, Some(SourceLocationRef::new("viewport.rs", 8, 2)));
+        let inner = ContextRef::slot("mask image", None);
+        let external = ExternalImage::new(1, 1, ImageAlphaType::AlphaPremultiplied);
+        let mut mask = Scene::new();
+        Painter::new(&mut mask).with_context_ref(inner, |mask| {
+            mask.draw_image(&external, Affine::IDENTITY);
+        });
+
+        let mut drawing = Scene::new();
+        let mask = drawing.define_mask(Mask::new(MaskMode::Alpha, mask));
+        drawing.push_context_ref(outer);
+        drawing.push_group(Group {
+            mask: Some(AppliedMask::new(mask)),
+            ..Group::default()
+        });
+        drawing.pop_context();
+        drawing.push_context_ref(ContextRef::label("group exit", None));
+        Painter::new(&mut drawing)
+            .fill_rect(kurbo::Rect::new(0.0, 0.0, 8.0, 8.0), peniko::Color::WHITE);
+        drawing.pop_group();
+        drawing.pop_context();
+
+        let mut native = VelloHybridScene::new(8, 8);
+        let mut sink = VelloHybridSceneSink::new(&mut native);
+        sink.enable_context_trace();
+        replay(&drawing, &mut sink);
+        let mut contexts = Vec::new();
+        assert!(matches!(
+            sink.finish_impl(Some(&mut contexts)),
+            Err(Error::UnboundImage(image)) if image == external
+        ));
+        assert_eq!(
+            contexts,
+            [ContextNote::from(outer), ContextNote::from(inner)]
+        );
+    }
 
     #[test]
     fn hybrid_scene_sink_reports_clip_underflow() {

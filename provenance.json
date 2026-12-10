@@ -5,7 +5,7 @@
       "name": "imaging",
       "url": "https://github.com/forest-rs/imaging.git",
       "branch": "main",
-      "rev": "e9123c47b719f392a4803b1587a865fca3660be6",
+      "rev": "1dde8f1dc87fd0c56b9826240679525c10c67dd5",
       "patch": "patches/imaging.patch",
       "workspace_packages": [
         {
@@ -35,40 +35,40 @@
       ],
       "replacements": [
         {
-          "from": "glifo = { default-features = false, version = \"0.5.0\" }",
-          "to": "glifo = { default-features = false, path = \"../glifo\", version = \"0.5.0\" }",
+          "from": "glifo = { default-features = false, version = \"0.6.0\" }",
+          "to": "glifo = { default-features = false, path = \"../glifo\", version = \"0.6.0\" }",
           "count": 1
         },
         {
-          "from": "vello_gpu = { default-features = false, version = \"0.4.0\" }",
-          "to": "vello_gpu = { default-features = false, path = \"../vello_gpu\", version = \"0.4.0\" }",
+          "from": "vello_gpu = { default-features = false, version = \"0.5.0\" }",
+          "to": "vello_gpu = { default-features = false, path = \"../vello_gpu\", version = \"0.5.0\" }",
           "count": 1
         }
       ]
     },
     {
       "name": "glifo",
-      "version": "0.5.0",
-      "checksum": "9ae2e3b09ea1cc45c994a405e4d4154901d4caa867d3e1be3a02be641f62fefa",
+      "version": "0.6.0",
+      "checksum": "8f12d45bbb0eaf85805a439703c636124b4e70d7a5b5ca97affac0171189c603",
       "patch": "patches/glifo.patch"
     },
     {
       "name": "vello_gpu",
-      "version": "0.4.0",
-      "checksum": "6a1f838f79b2ef62a4acc61057eca19ffadf496c36317093e2d6961836d6c92f",
+      "version": "0.5.0",
+      "checksum": "4e374f6044abd027edf2fffbccb74bb7de396ad94d748f0430a8e2b2639b1670",
       "patch": "patches/vello_gpu.patch",
       "replacements": [
         {
-          "from": "[dependencies.glifo]\nversion = \"0.5.0\"",
-          "to": "[dependencies.glifo]\npath = \"../glifo\"\nversion = \"0.5.0\"",
+          "from": "[dependencies.glifo]\nversion = \"0.6.0\"",
+          "to": "[dependencies.glifo]\npath = \"../glifo\"\nversion = \"0.6.0\"",
           "count": 1
         }
       ]
     },
     {
       "name": "vello_cpu",
-      "version": "0.4.0",
-      "checksum": "5d6b3db720c5d3aa8783cb1c042d8a77142df70bd0f742dc9005f6d6efe33ebf",
+      "version": "0.5.0",
+      "checksum": "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5",
       "patch": "patches/vello_cpu.patch"
     }
   ]

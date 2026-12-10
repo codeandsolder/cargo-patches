@@ -25,8 +25,13 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-use imaging::{ClipRef, Composite, FillRef, GeometryRef, GroupRef, PaintSink, StrokeRef, record};
+use imaging::{
+    ClipRef, Composite, FillRef, Filter, GeometryRef, GroupRef, PaintSink, StrokeRef,
+    filter::EdgeMode, record,
+};
 use kurbo::{Affine, BezPath};
+
+use std::collections::HashMap;
 
 pub use velato;
 
@@ -40,30 +45,45 @@ enum LayerKind {
 
 /// Errors returned by the Velato-to-imaging adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// The Velato layer stack did not balance correctly when translated to imaging.
     UnbalancedLayerStack,
+    /// Velato could not evaluate the composition at the requested frame.
+    Evaluation(velato::EvaluationError),
 }
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnbalancedLayerStack => write!(f, "unbalanced Velato layer stack"),
+            Self::Evaluation(error) => error.fmt(f),
         }
     }
 }
 
-impl core::error::Error for Error {}
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::UnbalancedLayerStack => None,
+            Self::Evaluation(error) => Some(error),
+        }
+    }
+}
 
 /// Adapter that streams Velato rendering commands into an [`imaging::PaintSink`].
 ///
 /// Velato exposes a single layer stack through [`velato::RenderSink`], while `imaging`
 /// distinguishes isolated groups from non-isolated clips. `ImagingSink` tracks that stack shape
 /// and translates it into the corresponding imaging commands.
+///
+/// Animated layer effects emit Imaging group filters. The replay backend must support the
+/// corresponding blur edge mode, drop shadow, or color matrix.
 #[derive(Debug)]
 pub struct ImagingSink<'a, S: PaintSink + ?Sized = dyn PaintSink + 'a> {
     sink: &'a mut S,
     tolerance: f64,
+    images: Option<&'a HashMap<String, peniko::ImageData>>,
     layer_stack: Vec<LayerKind>,
     error: Option<Error>,
 }
@@ -78,6 +98,7 @@ where
         Self {
             sink,
             tolerance: DEFAULT_PATH_TOLERANCE,
+            images: None,
             layer_stack: Vec::new(),
             error: None,
         }
@@ -87,6 +108,16 @@ where
     #[must_use]
     pub fn with_tolerance(mut self, tolerance: f64) -> Self {
         self.tolerance = tolerance;
+        self
+    }
+
+    /// Supply decoded raster images keyed by Lottie asset ID.
+    ///
+    /// Pass the configured sink to [`velato::Renderer::try_append`]. Image layers with no
+    /// matching entry are skipped. Images are centered and scaled to fit their authored size.
+    #[must_use]
+    pub fn with_images(mut self, images: &'a HashMap<String, peniko::ImageData>) -> Self {
+        self.images = Some(images);
         self
     }
 
@@ -142,7 +173,7 @@ where
             .with_transform(transform);
         let group = GroupRef::new()
             .with_clip(clip)
-            .with_composite(Composite::new(blend.into(), alpha));
+            .with_composite(Composite::new(blend.into(), alpha.clamp(0.0, 1.0)));
         self.sink.push_group(group);
         self.layer_stack.push(LayerKind::Group);
     }
@@ -168,6 +199,96 @@ where
         }
     }
 
+    fn push_filter(
+        &mut self,
+        transform: Affine,
+        effect: &velato::FilterEffect,
+    ) -> velato::FilterLayerResult {
+        if self.error.is_some() {
+            return velato::FilterLayerResult::Unsupported;
+        }
+        let filter = match *effect {
+            velato::FilterEffect::GaussianBlur {
+                std_deviation,
+                edge_mode,
+            } => Filter::Blur {
+                std_deviation_x: std_deviation.x,
+                std_deviation_y: std_deviation.y,
+                edge_mode: match edge_mode {
+                    velato::BlurEdgeMode::Duplicate => EdgeMode::Duplicate,
+                    velato::BlurEdgeMode::Wrap => EdgeMode::Wrap,
+                },
+            },
+            velato::FilterEffect::DropShadow {
+                color,
+                offset,
+                std_deviation,
+            } => Filter::DropShadow {
+                dx: offset.x,
+                dy: offset.y,
+                std_deviation_x: std_deviation,
+                std_deviation_y: std_deviation,
+                color,
+            },
+            velato::FilterEffect::Fill { color } => {
+                let [r, g, b, opacity] = color.components;
+                #[rustfmt::skip]
+                let coefficients = [
+                    0.0, 0.0, 0.0, 0.0,     r,
+                    0.0, 0.0, 0.0, 0.0,     g,
+                    0.0, 0.0, 0.0, 0.0,     b,
+                    0.0, 0.0, 0.0, opacity, 0.0,
+                ];
+                Filter::ColorMatrix { coefficients }
+            }
+            velato::FilterEffect::Tint {
+                black,
+                white,
+                amount,
+            } => Filter::ColorMatrix {
+                coefficients: tint_matrix(black, white, amount),
+            },
+        };
+        self.sink.push_group(
+            GroupRef::new()
+                .with_filters(&[filter])
+                .with_filter_transform(transform),
+        );
+        self.layer_stack.push(LayerKind::Group);
+        velato::FilterLayerResult::Pushed
+    }
+
+    fn draw_image(&mut self, asset: &velato::model::ImageAsset, mut transform: Affine, alpha: f64) {
+        if self.error.is_some() {
+            return;
+        }
+        let Some(image) = self.images.and_then(|images| images.get(&asset.id)) else {
+            return;
+        };
+        if let (Some(width), Some(height)) = (asset.width, asset.height)
+            && width > 0.0
+            && height > 0.0
+            && image.width > 0
+            && image.height > 0
+        {
+            let (w, h) = (f64::from(image.width), f64::from(image.height));
+            let scale = (width / w).min(height / h);
+            let offset = ((width - w * scale) * 0.5, (height - h * scale) * 0.5);
+            transform *= Affine::translate(offset) * Affine::scale(scale);
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Peniko stores opacity as f32"
+        )]
+        let opacity = if alpha.is_finite() {
+            alpha.clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let brush = peniko::ImageBrushRef::from(image).with_alpha(opacity);
+        imaging::Painter::new(self.sink).draw_image(brush, transform);
+    }
+
     fn draw(
         &mut self,
         stroke: Option<&velato::model::fixed::Stroke>,
@@ -190,7 +311,31 @@ where
     }
 }
 
+fn tint_matrix(black: peniko::Color, white: peniko::Color, amount: f64) -> [f32; 20] {
+    // Interpolate between the source RGB and the tint's black-to-white ramp.
+    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Color coefficients use f32"
+    )]
+    let amount = amount.clamp(0.0, 1.0) as f32;
+    let mut coefficients = [0.0; 20];
+    let (rows, _) = coefficients.as_chunks_mut::<5>();
+    for (channel, row) in rows[..3].iter_mut().enumerate() {
+        let black = black.components[channel];
+        let slope = (white.components[channel] - black) * amount;
+        for (coefficient, weight) in row.iter_mut().zip(LUMA) {
+            *coefficient = slope * weight;
+        }
+        row[channel] += 1.0 - amount;
+        row[4] = black * amount;
+    }
+    coefficients[18] = 1.0;
+    coefficients
+}
+
 /// Convenience methods for rendering Velato compositions into imaging sinks.
+/// For raster image layers, use [`ImagingSink::with_images`] with [`velato::Renderer::try_append`].
 pub trait RendererExt {
     /// Render and append a composition into an imaging sink.
     fn append_to_imaging<S>(
@@ -227,7 +372,8 @@ impl RendererExt for velato::Renderer {
         S: PaintSink + ?Sized,
     {
         let mut sink = ImagingSink::new(sink);
-        self.append(animation, frame, transform, alpha, &mut sink);
+        self.try_append(animation, frame, transform, alpha, &mut sink)
+            .map_err(Error::Evaluation)?;
         sink.finish()
     }
 
@@ -281,31 +427,77 @@ mod tests {
 
     #[test]
     fn imaging_sink_translates_isolated_groups() {
-        let mut scene = Scene::new();
-        {
-            let mut sink = ImagingSink::new(&mut scene);
-            velato::RenderSink::push_layer(
-                &mut sink,
-                BlendMode::from(Mix::Multiply),
-                0.5,
-                Affine::translate((4.0, 6.0)),
-                &Rect::new(0.0, 0.0, 8.0, 9.0),
-            );
-            velato::RenderSink::pop_layer(&mut sink);
-            sink.finish().expect("balanced sink");
-        }
+        for (opacity, expected) in [(-0.5, 0.0), (0.5, 0.5), (1.5, 1.0)] {
+            let mut scene = Scene::new();
+            {
+                let mut sink = ImagingSink::new(&mut scene);
+                velato::RenderSink::push_layer(
+                    &mut sink,
+                    BlendMode::from(Mix::Multiply),
+                    opacity,
+                    Affine::translate((4.0, 6.0)),
+                    &Rect::new(0.0, 0.0, 8.0, 9.0),
+                );
+                velato::RenderSink::pop_layer(&mut sink);
+                sink.finish().expect("balanced sink");
+            }
 
-        assert_eq!(scene.validate(), Ok(()));
-        let Command::PushGroup(group_id) = scene.commands()[0] else {
-            panic!("expected push group");
+            assert_eq!(scene.validate(), Ok(()));
+            let Command::PushGroup(group_id) = scene.commands()[0] else {
+                panic!("expected push group");
+            };
+            let group = scene.group(group_id);
+            assert_eq!(
+                group.composite,
+                Composite::new(BlendMode::from(Mix::Multiply), expected)
+            );
+            assert!(group.clip.is_some());
+            assert!(matches!(scene.commands()[1], Command::PopGroup));
+        }
+    }
+
+    #[test]
+    fn imaging_sink_fits_resolved_images_in_the_authored_box() {
+        use velato::RenderSink;
+
+        let image = peniko::ImageData {
+            data: peniko::Blob::new(std::sync::Arc::new([255_u8; 8])),
+            format: peniko::ImageFormat::Rgba8,
+            alpha_type: peniko::ImageAlphaType::Alpha,
+            width: 2,
+            height: 1,
         };
-        let group = scene.group(group_id);
+        let images = HashMap::from([(String::from("logo"), image.clone())]);
+        let mut asset = velato::model::ImageAsset {
+            id: String::from("missing"),
+            width: Some(4.0),
+            height: Some(4.0),
+            directory: None,
+            file_name: String::from("logo.png"),
+            embedded: false,
+        };
+        let transform = Affine::scale(3.0);
+        let mut scene = Scene::new();
+        let mut sink = ImagingSink::new(&mut scene).with_images(&images);
+        sink.draw_image(&asset, transform, 0.5);
+        asset.id = String::from("logo");
+        sink.draw_image(&asset, transform, 0.5);
+        sink.finish().unwrap();
+
+        let [Command::Draw(id)] = scene.commands() else {
+            panic!("expected one resolved image");
+        };
         assert_eq!(
-            group.composite,
-            Composite::new(BlendMode::from(Mix::Multiply), 0.5)
+            scene.draw_op(*id),
+            &record::Draw::Fill {
+                transform: transform * Affine::translate((0.0, 1.0)) * Affine::scale(2.0),
+                shape: record::Geometry::Rect(Rect::new(0.0, 0.0, 2.0, 1.0)),
+                fill_rule: peniko::Fill::NonZero,
+                brush: Brush::Image(peniko::ImageBrush::new(image).with_alpha(0.5)).into(),
+                brush_transform: None,
+                composite: Composite::default(),
+            }
         );
-        assert!(group.clip.is_some());
-        assert!(matches!(scene.commands()[1], Command::PopGroup));
     }
 
     #[test]
@@ -327,5 +519,26 @@ mod tests {
         assert_eq!(scene.commands().len(), 2);
         assert!(matches!(scene.commands()[0], Command::PushClip(_)));
         assert!(matches!(scene.commands()[1], Command::PopClip));
+    }
+
+    #[test]
+    fn renderer_ext_reports_evaluation_errors_without_recording_commands() {
+        let mut renderer = velato::Renderer::new();
+        let mut scene = Scene::new();
+        let result = renderer.append_to_imaging(
+            &velato::Composition::default(),
+            f64::NAN,
+            Affine::IDENTITY,
+            1.0,
+            &mut scene,
+        );
+        assert_eq!(
+            result,
+            Err(Error::Evaluation(velato::EvaluationError::NonFiniteTime))
+        );
+        assert!(
+            scene.commands().is_empty(),
+            "evaluation left commands in the sink"
+        );
     }
 }

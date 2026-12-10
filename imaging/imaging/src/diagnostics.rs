@@ -10,14 +10,17 @@
 //! [`crate::record::Scene::diagnose`] is the retained convenience entry point; it replays the
 //! scene into a `DiagnosingSink` and may add retained-only findings in the future.
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
-use crate::BrushRef;
+use peniko::BlendMode;
+
+use crate::{BrushRef, GeometryRef};
 
 use crate::{
     BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, GlyphRunRef, GroupRef, PaintSink,
-    SourceLocationRef, StrokeRef,
-    record::{ContextNote, ResolvedSourceLocation, Scene},
+    StrokeRef,
+    paint::NullSink,
+    record::{ContextNote, Glyph, Scene},
 };
 
 /// Scope of a diagnostic kind.
@@ -38,7 +41,10 @@ pub enum DiagnosticLevel {
 }
 
 /// Kind of diagnostic reported by [`DiagnosingSink`] or [`Scene::diagnose`].
+///
+/// Additional kinds may be added over time. Include a wildcard arm when matching this enum.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiagnosticKind {
     /// A context scope contains no draws or filters that can generate pixels.
     EmptyContext,
@@ -46,16 +52,24 @@ pub enum DiagnosticKind {
     EmptyClip,
     /// An isolated group contains no draws or filters that can generate pixels.
     EmptyGroup,
-    /// A draw is fully transparent and will not contribute visible output.
+    /// A draw uses normal source-over blending with a fully transparent source.
     TransparentDraw,
+    /// An unfiltered group uses normal source-over blending with zero opacity.
+    TransparentGroup,
     /// An isolated group has no clip, no mask, no filters, and default compositing.
+    /// Isolation can still affect how the contents blend with the backdrop. Removing the group
+    /// can change the rendered pixels.
     IdentityGroup,
     /// A group references a retained mask with no draws or filters that can generate pixels.
     EmptyMaskScene,
     /// A path-backed clip or draw contains no path elements.
     EmptyPath,
+    /// A filled rectangle or rounded rectangle has zero width or height.
+    ZeroAreaRect,
     /// A stroke-backed clip or draw has zero width.
     ZeroWidthStroke,
+    /// A glyph run contains no positioned glyphs.
+    EmptyGlyphRun,
     /// A blurred rounded rectangle uses a zero standard deviation.
     ZeroBlurredRoundedRect,
 }
@@ -70,11 +84,35 @@ impl DiagnosticKind {
             | Self::EmptyClip
             | Self::EmptyGroup
             | Self::TransparentDraw
+            | Self::TransparentGroup
             | Self::IdentityGroup
             | Self::EmptyMaskScene
             | Self::EmptyPath
+            | Self::ZeroAreaRect
             | Self::ZeroWidthStroke
+            | Self::EmptyGlyphRun
             | Self::ZeroBlurredRoundedRect => DiagnosticScope::StreamLocal,
+        }
+    }
+
+    /// Short human-readable description of the finding.
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::EmptyContext => "context contains no draws or pixel-generating filters",
+            Self::EmptyClip => "clip contains no draws or pixel-generating filters",
+            Self::EmptyGroup => "group contains no draws or pixel-generating filters",
+            Self::TransparentDraw => "source-over draw is fully transparent",
+            Self::TransparentGroup => "unfiltered source-over group has zero opacity",
+            Self::IdentityGroup => {
+                "isolated group uses default compositing without clip, mask, or filters"
+            }
+            Self::EmptyMaskScene => "group mask contains no draws or pixel-generating filters",
+            Self::EmptyPath => "path contains no elements",
+            Self::ZeroAreaRect => "filled rectangle has zero width or height",
+            Self::ZeroWidthStroke => "stroke has zero width",
+            Self::EmptyGlyphRun => "glyph run contains no glyphs",
+            Self::ZeroBlurredRoundedRect => "blurred rounded rectangle uses zero blur",
         }
     }
 }
@@ -88,20 +126,50 @@ pub struct Diagnostic {
     pub kind: DiagnosticKind,
     /// Command index associated with the finding.
     pub command_index: u32,
-    /// Active context stack at the point of the finding.
+    /// Context stack active at the associated command, outermost first.
     pub contexts: Vec<ContextNote>,
 }
 
-#[derive(Copy, Clone, Debug)]
-struct ScopeFrame {
+impl Diagnostic {
+    fn at(kind: DiagnosticKind, command_index: u32, contexts: &[ContextFrame]) -> Self {
+        Self {
+            level: DiagnosticLevel::Warning,
+            kind,
+            command_index,
+            contexts: contexts.iter().map(|frame| frame.note.clone()).collect(),
+        }
+    }
+
+    /// Short human-readable description of the finding.
+    #[must_use]
+    pub const fn summary(&self) -> &'static str {
+        self.kind.summary()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ContextFrame {
+    note: ContextNote,
     command_index: u32,
     draw_count: u32,
 }
 
-#[derive(Copy, Clone, Debug)]
-struct GroupFrame {
+#[derive(Debug)]
+struct ScopeFrame {
     command_index: u32,
     draw_count: u32,
+    contexts: Arc<Vec<ContextFrame>>,
+}
+
+impl ScopeFrame {
+    fn diagnostic(&self, kind: DiagnosticKind) -> Diagnostic {
+        Diagnostic::at(kind, self.command_index, &self.contexts)
+    }
+}
+
+#[derive(Debug)]
+struct GroupFrame {
+    scope: ScopeFrame,
     is_identity: bool,
 }
 
@@ -110,14 +178,17 @@ struct GroupFrame {
 /// This is the stream-local counterpart to [`Scene::diagnose`]. It observes the same borrowed
 /// command stream a backend sink would receive and records non-fatal findings such as empty scopes,
 /// transparent draws, and other no-op or suspicious constructs.
+///
+/// An empty glyph run can be detected from the iterator's upper bound or when the wrapped sink
+/// requests its first glyph. The wrapper does not advance the iterator on its own.
 #[derive(Debug)]
 pub struct DiagnosingSink<S> {
     inner: S,
     diagnostics: Vec<Diagnostic>,
     command_index: u32,
     draw_count: u32,
-    context_stack: Vec<ContextNote>,
-    context_frames: Vec<ScopeFrame>,
+    // Open clips and groups share this stack until a context changes.
+    context_stack: Arc<Vec<ContextFrame>>,
     clip_frames: Vec<ScopeFrame>,
     group_frames: Vec<GroupFrame>,
 }
@@ -131,8 +202,7 @@ impl<S> DiagnosingSink<S> {
             diagnostics: Vec::new(),
             command_index: 0,
             draw_count: 0,
-            context_stack: Vec::new(),
-            context_frames: Vec::new(),
+            context_stack: Arc::default(),
             clip_frames: Vec::new(),
             group_frames: Vec::new(),
         }
@@ -163,12 +233,33 @@ impl<S> DiagnosingSink<S> {
     }
 
     fn push_diagnostic(&mut self, kind: DiagnosticKind) {
-        self.diagnostics.push(Diagnostic {
-            level: DiagnosticLevel::Warning,
+        self.diagnostics.push(Diagnostic::at(
             kind,
+            self.command_index,
+            &self.context_stack,
+        ));
+    }
+
+    fn scope_frame(&self) -> ScopeFrame {
+        ScopeFrame {
             command_index: self.command_index,
-            contexts: self.context_stack.clone(),
-        });
+            draw_count: self.draw_count,
+            contexts: Arc::clone(&self.context_stack),
+        }
+    }
+
+    fn diagnose_clip(&mut self, clip: &ClipRef<'_>) {
+        if let ClipRef::Fill { shape, .. } = clip
+            && geometry_ref_is_zero_area_rect(shape)
+        {
+            self.push_diagnostic(DiagnosticKind::ZeroAreaRect);
+        }
+        if clip_uses_empty_path(clip) {
+            self.push_diagnostic(DiagnosticKind::EmptyPath);
+        }
+        if clip_uses_zero_width_stroke(clip) {
+            self.push_diagnostic(DiagnosticKind::ZeroWidthStroke);
+        }
     }
 
     fn finish_command(&mut self) {
@@ -184,8 +275,8 @@ where
     S: PaintSink,
 {
     fn push_context(&mut self, context: ContextRef<'_>) {
-        self.context_stack.push(context_note(context));
-        self.context_frames.push(ScopeFrame {
+        Arc::make_mut(&mut self.context_stack).push(ContextFrame {
+            note: context.into(),
             command_index: self.command_index,
             draw_count: self.draw_count,
         });
@@ -194,31 +285,23 @@ where
     }
 
     fn pop_context(&mut self) {
-        if let Some(frame) = self.context_frames.pop()
+        if let Some(frame) = self.context_stack.last()
             && frame.draw_count == self.draw_count
         {
-            self.push_diagnostic(DiagnosticKind::EmptyContext);
-            self.diagnostics
-                .last_mut()
-                .expect("just pushed diagnostic")
-                .command_index = frame.command_index;
+            self.diagnostics.push(Diagnostic::at(
+                DiagnosticKind::EmptyContext,
+                frame.command_index,
+                &self.context_stack,
+            ));
         }
         self.inner.pop_context();
-        self.context_stack.pop();
+        Arc::make_mut(&mut self.context_stack).pop();
         self.finish_command();
     }
 
     fn push_clip(&mut self, clip: ClipRef<'_>) {
-        if clip_uses_empty_path(&clip) {
-            self.push_diagnostic(DiagnosticKind::EmptyPath);
-        }
-        if clip_uses_zero_width_stroke(&clip) {
-            self.push_diagnostic(DiagnosticKind::ZeroWidthStroke);
-        }
-        self.clip_frames.push(ScopeFrame {
-            command_index: self.command_index,
-            draw_count: self.draw_count,
-        });
+        self.diagnose_clip(&clip);
+        self.clip_frames.push(self.scope_frame());
         self.inner.push_clip(clip);
         self.finish_command();
     }
@@ -227,25 +310,30 @@ where
         if let Some(frame) = self.clip_frames.pop()
             && frame.draw_count == self.draw_count
         {
-            self.push_diagnostic(DiagnosticKind::EmptyClip);
             self.diagnostics
-                .last_mut()
-                .expect("just pushed diagnostic")
-                .command_index = frame.command_index;
+                .push(frame.diagnostic(DiagnosticKind::EmptyClip));
         }
         self.inner.pop_clip();
         self.finish_command();
     }
 
     fn push_group(&mut self, group: GroupRef<'_>) {
+        if let Some(clip) = &group.clip {
+            self.diagnose_clip(clip);
+        }
+        if group.filters.is_empty()
+            && is_normal_source_over(group.composite)
+            && group.composite.alpha == 0.0
+        {
+            self.push_diagnostic(DiagnosticKind::TransparentGroup);
+        }
         if let Some(mask) = &group.mask
             && !scene_has_paint(mask.mask.scene)
         {
             self.push_diagnostic(DiagnosticKind::EmptyMaskScene);
         }
         self.group_frames.push(GroupFrame {
-            command_index: self.command_index,
-            draw_count: self.draw_count,
+            scope: self.scope_frame(),
             is_identity: group_is_identity(&group),
         });
         if filters_can_paint(group.filters) {
@@ -257,18 +345,12 @@ where
 
     fn pop_group(&mut self) {
         if let Some(frame) = self.group_frames.pop() {
-            if frame.draw_count == self.draw_count {
-                self.push_diagnostic(DiagnosticKind::EmptyGroup);
+            if frame.scope.draw_count == self.draw_count {
                 self.diagnostics
-                    .last_mut()
-                    .expect("just pushed diagnostic")
-                    .command_index = frame.command_index;
+                    .push(frame.scope.diagnostic(DiagnosticKind::EmptyGroup));
             } else if frame.is_identity {
-                self.push_diagnostic(DiagnosticKind::IdentityGroup);
                 self.diagnostics
-                    .last_mut()
-                    .expect("just pushed diagnostic")
-                    .command_index = frame.command_index;
+                    .push(frame.scope.diagnostic(DiagnosticKind::IdentityGroup));
             }
         }
         self.inner.pop_group();
@@ -277,10 +359,13 @@ where
 
     fn fill(&mut self, draw: FillRef<'_>) {
         self.draw_count += 1;
+        if geometry_ref_is_zero_area_rect(&draw.shape) {
+            self.push_diagnostic(DiagnosticKind::ZeroAreaRect);
+        }
         if draw_uses_empty_path_fill(&draw) {
             self.push_diagnostic(DiagnosticKind::EmptyPath);
         }
-        if draw_is_fully_transparent_fill(&draw) {
+        if draw_is_fully_transparent(draw.composite, draw.brush) {
             self.push_diagnostic(DiagnosticKind::TransparentDraw);
         }
         self.inner.fill(draw);
@@ -295,23 +380,28 @@ where
         if draw.stroke.width <= 0.0 {
             self.push_diagnostic(DiagnosticKind::ZeroWidthStroke);
         }
-        if draw_is_fully_transparent_stroke(&draw) {
+        if draw_is_fully_transparent(draw.composite, draw.brush) {
             self.push_diagnostic(DiagnosticKind::TransparentDraw);
         }
         self.inner.stroke(draw);
         self.finish_command();
     }
 
-    fn glyph_run(
-        &mut self,
-        draw: GlyphRunRef<'_>,
-        glyphs: &mut dyn Iterator<Item = crate::record::Glyph>,
-    ) {
+    fn glyph_run(&mut self, draw: GlyphRunRef<'_>, glyphs: &mut dyn Iterator<Item = Glyph>) {
         self.draw_count += 1;
-        if draw_is_fully_transparent_glyph_run(&draw) {
+        // A transparent foreground brush can still be used with a color glyph.
+        if is_normal_source_over(draw.composite) && draw.composite.alpha == 0.0 {
             self.push_diagnostic(DiagnosticKind::TransparentDraw);
         }
-        self.inner.glyph_run(draw, glyphs);
+        let mut observed = ObservedGlyphs {
+            first_is_empty: None,
+            glyphs,
+        };
+        let known_empty = observed.size_hint().1 == Some(0);
+        self.inner.glyph_run(draw, &mut observed);
+        if observed.first_is_empty.unwrap_or(known_empty) {
+            self.push_diagnostic(DiagnosticKind::EmptyGlyphRun);
+        }
         self.finish_command();
     }
 
@@ -320,11 +410,32 @@ where
         if draw.std_dev == 0.0 {
             self.push_diagnostic(DiagnosticKind::ZeroBlurredRoundedRect);
         }
-        if draw.composite.alpha <= 0.0 || draw.color.components[3] <= 0.0 {
+        if is_normal_source_over(draw.composite)
+            && (draw.composite.alpha == 0.0 || draw.color.components[3] == 0.0)
+        {
             self.push_diagnostic(DiagnosticKind::TransparentDraw);
         }
         self.inner.blurred_rounded_rect(draw);
         self.finish_command();
+    }
+}
+
+struct ObservedGlyphs<'a> {
+    glyphs: &'a mut dyn Iterator<Item = Glyph>,
+    first_is_empty: Option<bool>,
+}
+
+impl Iterator for ObservedGlyphs<'_> {
+    type Item = Glyph;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.glyphs.next();
+        self.first_is_empty.get_or_insert(next.is_none());
+        next
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.glyphs.size_hint()
     }
 }
 
@@ -335,27 +446,18 @@ impl Scene {
     /// produced by replaying this scene into a [`DiagnosingSink`]. Future
     /// [`DiagnosticScope::RetainedScene`] findings may be appended here without affecting the
     /// streaming API.
+    ///
+    /// Call [`Scene::validate`] first when the scene may contain invalid resource references.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a group references a mask ID absent from this scene.
     #[must_use]
     pub fn diagnose(&self) -> Vec<Diagnostic> {
         let mut sink = DiagnosingSink::new(NullSink);
         crate::record::replay(self, &mut sink);
         let (_, diagnostics) = sink.into_inner();
         diagnostics
-    }
-}
-
-fn context_note(context: ContextRef<'_>) -> ContextNote {
-    ContextNote {
-        label: context.format(),
-        source: context.source.map(resolved_source_location),
-    }
-}
-
-fn resolved_source_location(source: SourceLocationRef<'_>) -> ResolvedSourceLocation {
-    ResolvedSourceLocation {
-        file: source.file.into(),
-        line: source.line,
-        column: source.column,
     }
 }
 
@@ -373,9 +475,11 @@ fn filters_can_paint(filters: crate::filter::FilterEffectsRef<'_>) -> bool {
     use crate::filter::FilterEffectsRef;
 
     match filters {
-        FilterEffectsRef::Chain(filters) => filters
-            .iter()
-            .any(|filter| matches!(filter, crate::Filter::Flood { .. })),
+        FilterEffectsRef::Chain(filters) => filters.iter().any(|filter| match filter {
+            crate::Filter::Flood { .. } => true,
+            crate::Filter::ColorMatrix { coefficients } => coefficients[19] > 0.0,
+            _ => false,
+        }),
         // A graph can generate pixels even if the group supplies no source image.
         FilterEffectsRef::Graph(_) => true,
     }
@@ -411,57 +515,40 @@ fn draw_uses_empty_path_stroke(draw: &StrokeRef<'_>) -> bool {
     geometry_ref_is_empty_path(&draw.shape)
 }
 
-fn geometry_ref_is_empty_path(geometry: &crate::GeometryRef<'_>) -> bool {
+fn geometry_ref_is_empty_path(geometry: &GeometryRef<'_>) -> bool {
     match geometry {
-        crate::GeometryRef::Path(path) => path.is_empty(),
-        crate::GeometryRef::OwnedPath(path) => path.is_empty(),
-        crate::GeometryRef::Rect(_) | crate::GeometryRef::RoundedRect(_) => false,
+        GeometryRef::Path(path) => path.is_empty(),
+        GeometryRef::OwnedPath(path) => path.is_empty(),
+        GeometryRef::Rect(_) | GeometryRef::RoundedRect(_) => false,
     }
 }
 
-fn draw_is_fully_transparent_fill(draw: &FillRef<'_>) -> bool {
-    draw.composite.alpha <= 0.0 || brush_ref_is_fully_transparent(draw.brush)
+fn geometry_ref_is_zero_area_rect(geometry: &GeometryRef<'_>) -> bool {
+    let rect = match geometry {
+        GeometryRef::Rect(rect) => *rect,
+        GeometryRef::RoundedRect(rounded) => rounded.rect(),
+        GeometryRef::Path(_) | GeometryRef::OwnedPath(_) => return false,
+    };
+    rect.is_finite()
+        && rect.x0 <= rect.x1
+        && rect.y0 <= rect.y1
+        && (rect.x0 == rect.x1 || rect.y0 == rect.y1)
 }
 
-fn draw_is_fully_transparent_stroke(draw: &StrokeRef<'_>) -> bool {
-    draw.composite.alpha <= 0.0 || brush_ref_is_fully_transparent(draw.brush)
+fn is_normal_source_over(composite: Composite) -> bool {
+    composite.blend == BlendMode::default()
 }
 
-fn draw_is_fully_transparent_glyph_run(draw: &GlyphRunRef<'_>) -> bool {
-    draw.composite.alpha <= 0.0 || brush_ref_is_fully_transparent(draw.brush)
+fn draw_is_fully_transparent(composite: Composite, brush: BrushRef<'_>) -> bool {
+    is_normal_source_over(composite)
+        && (composite.alpha == 0.0 || brush_ref_is_fully_transparent(brush))
 }
 
 fn brush_ref_is_fully_transparent(brush: BrushRef<'_>) -> bool {
     match brush {
-        BrushRef::Solid(color) => color.components[3] <= 0.0,
+        BrushRef::Solid(color) => color.components[3] == 0.0,
         BrushRef::Gradient(_) | BrushRef::Image(_) => false,
     }
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-struct NullSink;
-
-impl PaintSink for NullSink {
-    fn push_clip(&mut self, _clip: ClipRef<'_>) {}
-
-    fn pop_clip(&mut self) {}
-
-    fn push_group(&mut self, _group: GroupRef<'_>) {}
-
-    fn pop_group(&mut self) {}
-
-    fn fill(&mut self, _draw: FillRef<'_>) {}
-
-    fn stroke(&mut self, _draw: StrokeRef<'_>) {}
-
-    fn glyph_run(
-        &mut self,
-        _draw: GlyphRunRef<'_>,
-        _glyphs: &mut dyn Iterator<Item = crate::record::Glyph>,
-    ) {
-    }
-
-    fn blurred_rounded_rect(&mut self, _draw: BlurredRoundedRect) {}
 }
 
 #[cfg(test)]
@@ -473,12 +560,206 @@ mod tests {
     use peniko::{Color, Fill};
 
     use super::*;
-    use crate::Composite;
     use crate::MaskMode;
     use crate::Painter;
-    use crate::record::{
-        AppliedMask, Clip, ContextId, Draw, Geometry, Group, Mask, ResolvedSourceLocation,
-    };
+    use crate::record::{AppliedMask, Clip, ContextId, Draw, Geometry, Group, Mask};
+    use crate::{Composite, SourceLocationRef};
+
+    #[test]
+    fn scope_findings_keep_the_context_at_the_opening_command() {
+        let mut sink = DiagnosingSink::new(Scene::new());
+        let rect = Rect::new(0.0, 0.0, 8.0, 8.0);
+        let opener = ContextRef::label("opener", Some(SourceLocationRef::new("scene.rs", 3, 1)));
+        let closer = ContextRef::label("closer", Some(SourceLocationRef::new("scene.rs", 8, 1)));
+
+        sink.push_context(opener);
+        sink.push_group(GroupRef::new());
+        sink.push_clip(ClipRef::fill(rect));
+        sink.push_group(GroupRef::new());
+        sink.pop_context();
+        sink.push_context(closer);
+        sink.pop_group();
+        sink.pop_clip();
+        Painter::new(&mut sink).fill_rect(rect, Color::WHITE);
+        sink.pop_group();
+        sink.pop_context();
+
+        let (scene, findings) = sink.into_inner();
+        scene.validate().unwrap();
+        assert_eq!(scene.diagnose(), findings);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|d| (d.kind, d.command_index))
+                .collect::<Vec<_>>(),
+            [
+                (DiagnosticKind::EmptyContext, 0),
+                (DiagnosticKind::EmptyGroup, 3),
+                (DiagnosticKind::EmptyClip, 2),
+                (DiagnosticKind::IdentityGroup, 1),
+            ]
+        );
+        for finding in findings {
+            assert_eq!(finding.contexts, [ContextNote::from(opener)]);
+        }
+    }
+
+    #[test]
+    fn group_clips_report_the_same_geometry_findings_as_standalone_clips() {
+        let mut sink = DiagnosingSink::new(Scene::new());
+        let rect = Rect::new(0.0, 0.0, 8.0, 8.0);
+        let empty = BezPath::new();
+        let stroke = Stroke::new(0.0);
+        for clip in [
+            ClipRef::fill(Rect::new(1.0, 1.0, 1.0, 5.0)),
+            ClipRef::stroke(&empty, &stroke),
+        ] {
+            sink.push_clip(clip.clone());
+            Painter::new(&mut sink).fill_rect(rect, Color::WHITE);
+            sink.pop_clip();
+            sink.push_group(GroupRef::new().with_clip(clip));
+            Painter::new(&mut sink).fill_rect(rect, Color::WHITE);
+            sink.pop_group();
+        }
+
+        let (scene, findings) = sink.into_inner();
+        scene.validate().unwrap();
+        assert_eq!(scene.diagnose(), findings);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|d| (d.kind, d.command_index))
+                .collect::<Vec<_>>(),
+            [
+                (DiagnosticKind::ZeroAreaRect, 0),
+                (DiagnosticKind::ZeroAreaRect, 3),
+                (DiagnosticKind::EmptyPath, 6),
+                (DiagnosticKind::ZeroWidthStroke, 6),
+                (DiagnosticKind::EmptyPath, 9),
+                (DiagnosticKind::ZeroWidthStroke, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn diagnose_reports_zero_area_for_filled_rectangles() {
+        let mut scene = Scene::new();
+        let rect = Rect::new(1.0, 1.0, 1.0, 5.0);
+        let line = Stroke::new(2.0);
+        let mut painter = Painter::new(&mut scene);
+        painter.push_clip(ClipRef::fill(rect.to_rounded_rect(1.0)));
+        painter.fill_rect(rect, Color::WHITE);
+        painter.pop_clip();
+        painter.push_clip(ClipRef::stroke(rect, &line));
+        painter.stroke(rect, &line, Color::WHITE).draw();
+        painter.fill_rect(Rect::new(3.0, 3.0, 1.0, 1.0), Color::WHITE);
+        painter.pop_clip();
+
+        let diagnostics = scene.diagnose();
+        assert_eq!(
+            diagnostics
+                .iter()
+                .map(|d| (d.command_index, d.kind))
+                .collect::<Vec<_>>(),
+            [
+                (0, DiagnosticKind::ZeroAreaRect),
+                (1, DiagnosticKind::ZeroAreaRect)
+            ],
+        );
+        assert_eq!(
+            diagnostics[0].summary(),
+            "filled rectangle has zero width or height"
+        );
+    }
+
+    #[test]
+    fn diagnose_limits_transparency_findings_to_normal_source_over() {
+        use peniko::{Compose, Mix};
+
+        let mut scene = Scene::new();
+        let rect = Rect::new(0.0, 0.0, 4.0, 4.0);
+        let transparent = Composite::new(BlendMode::default(), 0.0);
+        let copy = Composite::new(BlendMode::new(Mix::Normal, Compose::Copy), 0.0);
+        let mut painter = Painter::new(&mut scene);
+        painter.with_group(GroupRef::new().with_composite(transparent), |p| {
+            p.fill_rect(rect, Color::WHITE);
+        });
+        painter.with_group(GroupRef::new().with_composite(copy), |p| {
+            p.fill_rect(rect, Color::WHITE);
+        });
+        let filters = [crate::Filter::flood(Color::WHITE)];
+        painter.with_group(
+            GroupRef::new()
+                .with_filters(&filters)
+                .with_composite(transparent),
+            |_| {},
+        );
+        painter
+            .fill(rect, Color::TRANSPARENT)
+            .composite(copy)
+            .draw();
+        painter.fill(rect, Color::TRANSPARENT).draw();
+
+        assert_eq!(
+            scene
+                .diagnose()
+                .iter()
+                .map(|d| (d.command_index, d.kind))
+                .collect::<Vec<_>>(),
+            [
+                (0, DiagnosticKind::TransparentGroup),
+                (9, DiagnosticKind::TransparentDraw)
+            ],
+        );
+    }
+
+    #[test]
+    fn diagnosing_glyph_runs_preserves_forwarding_and_replay() {
+        use alloc::sync::Arc;
+        use peniko::{Blob, FontData, Style};
+
+        let font = FontData::new(Blob::new(Arc::new([0_u8; 4])), 0);
+        let style = Style::Fill(Fill::NonZero);
+        let draw = || GlyphRunRef::new(&font, &style, Color::TRANSPARENT);
+        let mut sink = DiagnosingSink::new(Scene::new());
+        let expected_glyphs = [
+            Glyph {
+                id: 1,
+                x: 2.0,
+                y: 3.0,
+            },
+            Glyph {
+                id: 4,
+                x: 5.0,
+                y: 6.0,
+            },
+        ];
+        let mut glyphs = expected_glyphs.into_iter();
+        sink.glyph_run(draw(), &mut glyphs);
+        sink.glyph_run(draw(), &mut core::iter::from_fn(|| None));
+
+        let (scene, diagnostics) = sink.into_inner();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].command_index, 1);
+        assert_eq!(diagnostics[0].kind, DiagnosticKind::EmptyGlyphRun);
+        assert_eq!(scene.diagnose(), diagnostics);
+        let crate::record::Command::Draw(id) = scene.commands()[0] else {
+            panic!("expected a draw command");
+        };
+        let Draw::GlyphRun(run) = scene.draw_op(id) else {
+            panic!("expected a glyph run");
+        };
+        assert_eq!(run.glyphs, expected_glyphs);
+
+        let mut ignoring_sink = DiagnosingSink::new(NullSink);
+        ignoring_sink.glyph_run(
+            draw(),
+            &mut core::iter::from_fn(|| {
+                panic!("the wrapped sink never asks for a glyph");
+            }),
+        );
+        assert!(ignoring_sink.diagnostics().is_empty());
+    }
 
     #[test]
     fn diagnose_treats_source_independent_graphs_as_paint() {
@@ -545,14 +826,10 @@ mod tests {
             assert_eq!(diagnostic.kind.scope(), DiagnosticScope::StreamLocal);
             assert_eq!(
                 diagnostic.contexts,
-                vec![ContextNote {
-                    label: "toolbar/button".into(),
-                    source: Some(ResolvedSourceLocation {
-                        file: "widgets.rs".into(),
-                        line: 3,
-                        column: 1,
-                    }),
-                }]
+                vec![ContextNote::from(ContextRef::label(
+                    "toolbar/button",
+                    Some(SourceLocationRef::new("widgets.rs", 3, 1))
+                ))]
             );
         }
     }
@@ -569,10 +846,7 @@ mod tests {
                 level: DiagnosticLevel::Warning,
                 kind: DiagnosticKind::EmptyContext,
                 command_index: 0,
-                contexts: vec![ContextNote {
-                    label: "empty".into(),
-                    source: None,
-                }],
+                contexts: vec![ContextNote::from(ContextRef::label("empty", None))],
             }]
         );
     }
@@ -698,17 +972,15 @@ mod tests {
                 .iter()
                 .any(|d| d.kind == DiagnosticKind::ZeroBlurredRoundedRect)
         );
-        assert!(diagnostics.iter().all(|d| {
-            d.contexts
-                == vec![ContextNote {
-                    label: "scoped".into(),
-                    source: None,
-                }]
-        }));
+        assert!(
+            diagnostics.iter().all(|d| {
+                d.contexts == vec![ContextNote::from(ContextRef::label("scoped", None))]
+            })
+        );
     }
 
     #[test]
-    fn diagnose_formats_structured_context_values_lazily() {
+    fn diagnose_preserves_structured_context_values() {
         let mut scene = Scene::new();
         scene.push_context_ref(ContextRef::widget(42, None));
         scene.push_context_ref(ContextRef::named_usize("row", 3, None));
@@ -720,22 +992,12 @@ mod tests {
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic.contexts
                 == vec![
-                    ContextNote {
-                        label: "widget=42".into(),
-                        source: None,
-                    },
-                    ContextNote {
-                        label: "row=3".into(),
-                        source: None,
-                    },
+                    ContextNote::from(ContextRef::widget(42, None)),
+                    ContextNote::from(ContextRef::named_usize("row", 3, None)),
                 ]
         }));
         assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.contexts
-                == vec![ContextNote {
-                    label: "widget=42".into(),
-                    source: None,
-                }]
+            diagnostic.contexts == vec![ContextNote::from(ContextRef::widget(42, None))]
         }));
     }
 

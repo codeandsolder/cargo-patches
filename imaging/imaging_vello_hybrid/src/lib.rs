@@ -62,7 +62,7 @@
 //! use kurbo::Rect;
 //! use peniko::{Brush, Color};
 //!
-//! fn main() -> Result<(), imaging_vello_hybrid::Error> {
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let paint = Brush::Solid(Color::from_rgb8(0x2a, 0x6f, 0xdb));
 //!     let mut scene = record::Scene::new();
 //!
@@ -221,18 +221,22 @@ mod scene;
 mod scene_sink;
 mod wgpu_support;
 
-use image_registry::{HybridImageRegistry, ImageTexture};
+use image_registry::{HybridImageRegistry, ImageTexture, ImageTextureBinding};
 use imaging::RgbaImage;
-use imaging::record::{Scene, ValidateError, replay};
+use imaging::record::{ContextNote, Scene, ValidateError};
 use imaging::render::{
     GpuReadbackError, ImageBufferFormat, ImageBufferTarget, ImageRenderer, ImageRendererError,
-    ImageTargetError, RenderContentError, RenderSource, RenderUnsupportedError,
+    ImageTargetError, RenderContentError, RenderSource, RenderUnsupportedError, SceneRenderError,
 };
 pub use imaging_wgpu::wgpu;
 use imaging_wgpu::{TextureRenderer, TextureViewTarget};
 use imaging_wgpu::{TextureRendererError, TextureTargetError};
 use std::sync::Arc;
-use vello_gpu::{RenderError, RenderOptions, RenderTarget, RenderTargetConfig, TextureBindings};
+pub use vello_gpu;
+use vello_gpu::{
+    Level, MemorySettings, RenderError, RenderOptions, RenderSettings, RenderTarget,
+    RenderTargetConfig, SizeU16, TextureBindings,
+};
 use wgpu::{CommandEncoderDescriptor, TextureFormat};
 
 use crate::wgpu_support::{
@@ -248,13 +252,14 @@ pub use vello_gpu::{
 
 /// Errors that can occur when rendering via Vello hybrid.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// The encoded scene belongs to a different renderer.
     WrongRenderer,
     /// An external image has no binding on this renderer.
     UnboundImage(imaging::ExternalImage),
-    /// The scene is invalid (unbalanced stacks).
-    InvalidScene(ValidateError),
+    /// The source failed shared paint validation.
+    InvalidSource(ValidateError),
     /// The requested dimensions differ from the render target texture's dimensions.
     InvalidTargetDimensions,
     /// An inline image brush could not be uploaded or requires a renderer-backed sink.
@@ -275,16 +280,50 @@ pub enum Error {
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WrongRenderer => f.write_str("encoded scene belongs to a different renderer"),
+            Self::UnboundImage(image) => write!(
+                f,
+                "external image ({} × {}) has no renderer binding",
+                image.width(),
+                image.height()
+            ),
+            Self::InvalidSource(err) => core::fmt::Display::fmt(err, f),
+            Self::InvalidTargetDimensions => {
+                f.write_str("render dimensions must match the target texture")
+            }
+            Self::UnsupportedImageBrush => f.write_str(
+                "Vello hybrid could not upload the image brush or requires a renderer-backed sink",
+            ),
+            Self::UnsupportedGlyphBlend => {
+                f.write_str("Vello hybrid does not support destructive glyph blending")
+            }
+            Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::UnsupportedMask => f.write_str("Vello hybrid does not support luminance masks"),
+            Self::UnsupportedBlurredRoundedRect => f.write_str(
+                "Vello hybrid cannot represent these blurred rounded rectangle parameters",
+            ),
+            Self::Render(err) => write!(f, "Vello hybrid rendering failed: {err}"),
+            Self::Internal(message) => write!(f, "Vello hybrid renderer error: {message}"),
+        }
     }
 }
 
-impl core::error::Error for Error {}
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidSource(error) => Some(error),
+            Self::Render(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct VelloHybridRendererState {
     identity: Arc<()>,
     renderer: vello_gpu::Renderer,
+    level: Level,
     resources: vello_gpu::Resources,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -311,7 +350,8 @@ impl VelloHybridRendererState {
         Ok((width, height))
     }
 
-    fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+    fn new(device: wgpu::Device, queue: wgpu::Queue, settings: RenderSettings) -> Self {
+        let level = settings.level();
         let (renderer, resources) = vello_gpu::Renderer::new_with(
             &device,
             &queue,
@@ -320,18 +360,13 @@ impl VelloHybridRendererState {
                 width: 1,
                 height: 1,
             },
-            vello_gpu::RenderSettings::default().with_memory_settings(vello_gpu::MemorySettings {
-                glyph_atlas_config: vello_common::multi_atlas::AtlasConfig {
-                    atlas_size: (1024, 1024),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
+            settings,
         );
 
         Self {
             identity: Arc::new(()),
             renderer,
+            level,
             resources,
             device,
             queue,
@@ -378,7 +413,15 @@ impl VelloHybridRendererState {
         }
         let mut bindings = TextureBindings::new();
         for (index, image) in scene.images.iter().enumerate() {
-            bindings.insert(vello_common::TextureId(index as u64), image.view.clone());
+            let id = vello_common::TextureId(index as u64);
+            match &image.binding {
+                ImageTextureBinding::View(view) => bindings.insert(id, view.clone()),
+                ImageTextureBinding::External {
+                    texture,
+                    width,
+                    height,
+                } => bindings.insert_wgpu_external_texture(id, texture.clone(), *width, *height),
+            }
         }
         self.renderer
             .render(
@@ -397,13 +440,108 @@ impl VelloHybridRendererState {
 }
 
 impl VelloHybridRenderer {
-    /// Create a renderer bound to an existing `wgpu` device and queue.
+    /// Create a renderer using [`Self::default_memory_settings`] and Vello's other defaults.
     #[must_use]
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let settings =
+            RenderSettings::default().with_memory_settings(Self::default_memory_settings());
+        Self::new_with_settings(device, queue, settings)
+    }
+
+    /// Return the memory settings used by [`Self::new`].
+    ///
+    /// Intermediate textures grow on demand up to the device's 2D texture limit.
+    /// Start here to tune the glyph atlas or layer budget while retaining the other defaults.
+    #[must_use]
+    pub fn default_memory_settings() -> MemorySettings {
+        let mut memory = MemorySettings::default();
+        // Vello clamps the ceiling to the device limit during initialization.
+        memory.layers_config.max_texture_size = SizeU16::new(u16::MAX);
+        memory.glyph_atlas_config.atlas_size = (1024, 1024);
+        memory
+    }
+
+    /// Create a renderer with caller-supplied Vello settings.
+    ///
+    /// Vello applies the supplied memory policy and pipeline cache. Scenes encoded by this
+    /// renderer also use the selected SIMD level. To build on Imaging's layer limits, pass
+    /// [`Self::default_memory_settings`] to [`RenderSettings::with_memory_settings`].
+    ///
+    /// ```
+    /// use imaging_vello_hybrid::{VelloHybridRenderer, vello_gpu::RenderSettings, wgpu};
+    ///
+    /// # fn renderer(device: wgpu::Device, queue: wgpu::Queue) -> VelloHybridRenderer {
+    /// let mut memory = VelloHybridRenderer::default_memory_settings();
+    /// memory.layers_config.max_textures = Some(8);
+    /// let settings = RenderSettings::default().with_memory_settings(memory);
+    /// VelloHybridRenderer::new_with_settings(device, queue, settings)
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn new_with_settings(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        settings: RenderSettings,
+    ) -> Self {
         Self {
-            state: VelloHybridRendererState::new(device, queue),
+            state: VelloHybridRendererState::new(device, queue, settings),
             target: None,
         }
+    }
+
+    /// Bind an application-owned WebGPU external texture, such as a multi-planar video frame.
+    ///
+    /// Create the texture on this renderer's device with `wgpu::Features::EXTERNAL_TEXTURE`
+    /// enabled. The image handle's dimensions must match the external texture descriptor.
+    /// Use premultiplied alpha for RGBA input. YCbCr input is converted by wgpu and is opaque.
+    ///
+    /// Sampling uses the full texture with pad extension and nearest or bilinear filtering.
+    /// Use a brush transform and drawing geometry to place or crop the frame.
+    ///
+    /// An encoded scene retains the frame it resolved during encoding. Unbind and bind a
+    /// replacement before encoding a new frame. Keep frames and their planes valid until
+    /// all submitted work that samples them has completed.
+    pub fn bind_wgpu_external_texture(
+        &mut self,
+        image: &imaging::ExternalImage,
+        texture: &wgpu::ExternalTexture,
+    ) -> Result<(), imaging_wgpu::TextureImageError> {
+        use imaging_wgpu::TextureImageError;
+        if !self
+            .state
+            .device
+            .features()
+            .contains(wgpu::Features::EXTERNAL_TEXTURE)
+        {
+            return Err(TextureImageError::InvalidTexture(
+                "hybrid external video requires EXTERNAL_TEXTURE on the renderer device",
+            ));
+        }
+        let (width, height) = (image.width(), image.height());
+        let limit = u32::from(u16::MAX).min(self.state.device.limits().max_texture_dimension_2d);
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err(TextureImageError::InvalidTexture(
+                "external video image dimensions are outside the supported range",
+            ));
+        }
+        if image.alpha_type() != peniko::ImageAlphaType::AlphaPremultiplied {
+            return Err(TextureImageError::UnsupportedAlphaType);
+        }
+        if self.state.external_images.contains_key(image) {
+            return Err(TextureImageError::AlreadyBound);
+        }
+        self.state.external_images.insert(
+            image.clone(),
+            Arc::new(ImageTexture {
+                binding: ImageTextureBinding::External {
+                    texture: texture.clone(),
+                    width,
+                    height,
+                },
+                may_have_transparency: true,
+            }),
+        );
+        Ok(())
     }
 
     /// Glyph atlas residency and cumulative hit/miss counts.
@@ -445,23 +583,25 @@ impl VelloHybridRenderer {
     }
 
     /// Lower a semantic [`imaging::record::Scene`] into a native [`VelloHybridScene`].
+    ///
+    /// Encoding failures include authored scopes. Deferred masks inherit the scopes where
+    /// the group began. Validation carries its own context in [`Error::InvalidSource`].
+    /// GPU execution occurs when the encoded scene is rendered.
     pub fn encode_scene(
         &mut self,
-        scene: &Scene,
+        mut scene: &Scene,
         width: u16,
         height: u16,
-    ) -> Result<VelloHybridScene, Error> {
-        scene.validate().map_err(Error::InvalidScene)?;
-        let mut native = VelloHybridScene::new(width, height);
-        native.reset();
-        let tolerance = self.state.tolerance;
-        {
-            let mut sink = VelloHybridSceneSink::with_renderer(&mut native, self);
-            sink.set_tolerance(tolerance);
-            replay(scene, &mut sink);
-            sink.finish()?;
-        }
-        Ok(native)
+    ) -> Result<VelloHybridScene, SceneRenderError<Error>> {
+        let mut contexts = Vec::new();
+        self.encode_source(
+            &mut scene,
+            u32::from(width),
+            u32::from(height),
+            false,
+            Some(&mut contexts),
+        )
+        .map_err(|error| SceneRenderError { error, contexts })
     }
 
     fn encode_source<S: RenderSource + ?Sized>(
@@ -469,18 +609,27 @@ impl VelloHybridRenderer {
         source: &mut S,
         width: u32,
         height: u32,
+        cache_frame_glyphs: bool,
+        error_contexts: Option<&mut Vec<ContextNote>>,
     ) -> Result<VelloHybridScene, Error> {
-        source.validate().map_err(Error::InvalidScene)?;
+        source.validate().map_err(Error::InvalidSource)?;
         let (width, height) = VelloHybridRendererState::checked_size(width, height)?;
-        let mut native = VelloHybridScene::new(width, height);
+        let mut native = VelloHybridScene::new_with_level(width, height, self.state.level);
         native.reset();
         let tolerance = self.state.tolerance;
         {
             let mut sink = VelloHybridSceneSink::with_renderer(&mut native, self);
             sink.set_tolerance(tolerance);
-            sink.enable_frame_glyph_cache();
-            source.paint_into(&mut sink);
-            sink.finish()?;
+            if cache_frame_glyphs {
+                sink.enable_frame_glyph_cache();
+            }
+            if error_contexts.is_some() {
+                sink.enable_context_trace();
+            }
+            source
+                .paint_after_validation(&mut sink)
+                .map_err(Error::InvalidSource)?;
+            sink.finish_impl(error_contexts)?;
         }
         Ok(native)
     }
@@ -492,7 +641,7 @@ impl VelloHybridRenderer {
         width: u32,
         height: u32,
     ) -> Result<(), Error> {
-        let native = self.encode_source(source, width, height)?;
+        let native = self.encode_source(source, width, height, true, None)?;
         let result = self.render_to_texture_view(&native, view, width, height);
         if result.is_err() {
             // A failed atlas flush may have drained unsubmitted raster work.
@@ -563,7 +712,14 @@ fn supported_image_formats() -> Vec<ImageBufferFormat> {
 
 impl TextureRenderer for VelloHybridRenderer {
     type TextureTarget = TextureViewTarget;
-    type Texture = wgpu::Texture;
+
+    fn create(
+        _adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Result<Self, TextureRendererError> {
+        Ok(Self::new(device, queue))
+    }
 
     fn supported_texture_formats(&self) -> Vec<TextureFormat> {
         supported_texture_formats()
@@ -583,7 +739,7 @@ impl TextureRenderer for VelloHybridRenderer {
         source: &mut dyn RenderSource,
         width: u32,
         height: u32,
-    ) -> Result<Self::Texture, TextureRendererError> {
+    ) -> Result<wgpu::Texture, TextureRendererError> {
         let (target_width, target_height) = VelloHybridRendererState::checked_size(width, height)
             .map_err(map_texture_renderer_error)?;
         let texture = create_texture(
@@ -719,8 +875,8 @@ fn map_texture_renderer_error(error: Error) -> TextureRendererError {
         Error::UnboundImage(image) => {
             TextureRendererError::Content(RenderContentError::UnboundImage(image))
         }
-        Error::InvalidScene(error) => {
-            TextureRendererError::Content(RenderContentError::InvalidScene(error))
+        Error::InvalidSource(error) => {
+            TextureRendererError::Content(RenderContentError::InvalidSource(error))
         }
         Error::InvalidTargetDimensions => {
             TextureRendererError::Target(TextureTargetError::InvalidTarget(
@@ -773,9 +929,11 @@ fn map_texture_to_image_error(error: TextureRendererError) -> ImageRendererError
                     "no supported GPU backend was available for the supplied wgpu setup",
                 ))
             }
+            other => ImageRendererError::backend(other),
         },
         TextureRendererError::Unsupported(error) => ImageRendererError::Unsupported(error),
         TextureRendererError::Backend(error) => ImageRendererError::Backend(error),
+        other => ImageRendererError::backend(other),
     }
 }
 
@@ -834,7 +992,9 @@ impl imaging_wgpu::TextureImageRenderer for VelloHybridRenderer {
         self.state.external_images.insert(
             image.clone(),
             Arc::new(ImageTexture {
-                view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                binding: ImageTextureBinding::View(
+                    texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                ),
                 may_have_transparency: true,
             }),
         );
@@ -849,6 +1009,7 @@ impl imaging_wgpu::TextureImageRenderer for VelloHybridRenderer {
 mod tests {
     use super::*;
     use imaging::{Painter, record::Scene, render::ImageTargetError};
+    use imaging_wgpu::HeadlessInitError;
     use kurbo::Rect;
     use peniko::{Blob, Brush, Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
     use pollster::block_on;
@@ -876,25 +1037,11 @@ mod tests {
         }
     }
 
-    fn try_init_device_and_queue() -> Result<(wgpu::Device, wgpu::Queue), ()> {
-        block_on(async {
-            let instance = wgpu::Instance::default();
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions::default())
-                .await
-                .map_err(|_| ())?;
-            adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    label: Some("imaging_vello_hybrid test device"),
-                    required_features: wgpu::Features::empty(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|_| ())
-        })
+    fn try_init_device_and_queue() -> Result<(wgpu::Device, wgpu::Queue), HeadlessInitError> {
+        block_on(imaging_wgpu::request_headless_device()).map(|gpu| (gpu.device, gpu.queue))
     }
 
-    fn image_test_renderer() -> Option<VelloHybridRenderer> {
+    fn test_renderer() -> Option<VelloHybridRenderer> {
         if std::env::var("IMAGING_CI_GPU_SUPPORT").as_deref() == Ok("no") {
             return None;
         }
@@ -922,6 +1069,123 @@ mod tests {
         let mut scene = Scene::new();
         Painter::new(&mut scene).fill_rect(Rect::new(0.0, 0.0, 8.0, 8.0), &brush);
         renderer.encode_scene(&scene, 8, 8).unwrap()
+    }
+
+    #[test]
+    fn external_video_frames_survive_rebinding() {
+        use imaging::{ExternalImage, ImageBrush};
+        use imaging_wgpu::TextureImageRenderer;
+
+        if std::env::var("IMAGING_CI_GPU_SUPPORT").as_deref() == Ok("no") {
+            return;
+        }
+        let Ok(gpu) = block_on(imaging_wgpu::request_headless_device()) else {
+            assert!(
+                std::env::var("IMAGING_CI_GPU_SUPPORT").as_deref() != Ok("yes"),
+                "GPU initialization failed"
+            );
+            return;
+        };
+        let features = wgpu::Features::EXTERNAL_TEXTURE;
+        if !gpu.adapter.features().contains(features) {
+            eprintln!("adapter does not support EXTERNAL_TEXTURE");
+            return;
+        }
+        let (device, queue) = block_on(gpu.adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .unwrap();
+
+        let plane = |format, width, height, pixels: &[u8], bytes_per_row| {
+            let size = Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("external video test plane"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let frame = |luma| {
+            let y = plane(TextureFormat::R8Unorm, 2, 2, &[luma; 4], 2);
+            let uv = plane(TextureFormat::Rg8Unorm, 1, 1, &[80, 160], 2);
+            device.create_external_texture(
+                &wgpu::ExternalTextureDescriptor {
+                    label: Some("external video test frame"),
+                    width: 2,
+                    height: 2,
+                    format: wgpu::ExternalTextureFormat::Nv12,
+                    // Return Y, Cb, and Cr in RGB channels to check both planes.
+                    yuv_conversion_matrix: [
+                        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+                        1.0,
+                    ],
+                    gamut_conversion_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                    src_transfer_function: wgpu::ExternalTextureTransferFunction::default(),
+                    dst_transfer_function: wgpu::ExternalTextureTransferFunction::default(),
+                    sample_transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    load_transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                },
+                &[&y, &uv],
+            )
+        };
+
+        let mut renderer = VelloHybridRenderer::new(device.clone(), queue.clone());
+        let image = ExternalImage::new(2, 2, ImageAlphaType::AlphaPremultiplied);
+        let mut scene = Scene::new();
+        Painter::new(&mut scene).draw_image(&image, kurbo::Affine::IDENTITY);
+        renderer
+            .bind_wgpu_external_texture(&image, &frame(48))
+            .unwrap();
+        let first = renderer.encode_scene(&scene, 2, 2).unwrap();
+        assert!(renderer.unbind_image(&image));
+        renderer
+            .bind_wgpu_external_texture(&image, &frame(112))
+            .unwrap();
+        let second = renderer.encode_scene(&scene, 2, 2).unwrap();
+        for (encoded, expected) in [(first, [48, 80, 160, 255]), (second, [112, 80, 160, 255])] {
+            let pixels = renderer.render(&encoded, 2, 2).unwrap();
+            for pixel in pixels.data.as_chunks::<4>().0 {
+                assert!(
+                    pixel
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, value)| actual.abs_diff(value) <= 1),
+                    "expected {expected:?}, got {pixel:?}"
+                );
+            }
+        }
+
+        let mut scene = Scene::new();
+        let mut brush = ImageBrush::new(image);
+        brush.sampler.x_extend = peniko::Extend::Repeat;
+        Painter::new(&mut scene).draw_image(&brush, kurbo::Affine::IDENTITY);
+        let scene = renderer.encode_scene(&scene, 2, 2).unwrap();
+        assert!(matches!(
+            renderer.render(&scene, 2, 2),
+            Err(Error::Render(
+                RenderError::UnsupportedExternalTextureSampling(_)
+            ))
+        ));
     }
 
     #[test]
@@ -972,11 +1236,13 @@ mod tests {
         let handle = ExternalImage::new(2, 2, ImageAlphaType::AlphaPremultiplied);
         let brush = ImageBrush::new(handle.clone());
         let mut recording = Scene::new();
-        Painter::new(&mut recording).draw_image(&brush, kurbo::Affine::IDENTITY);
-        assert!(matches!(
-            renderer.encode_scene(&recording, 2, 2),
-            Err(Error::UnboundImage(_))
-        ));
+        let preview = imaging::ContextRef::slot("live preview", None);
+        Painter::new(&mut recording).with_context_ref(preview, |painter| {
+            painter.draw_image(&brush, kurbo::Affine::IDENTITY);
+        });
+        let failure = renderer.encode_scene(&recording, 2, 2).unwrap_err();
+        assert!(matches!(failure.error, Error::UnboundImage(_)));
+        assert_eq!(failure.contexts, [ContextNote::from(preview)]);
         assert!(matches!(
             renderer.bind_image(&ExternalImage::new(1, 2, handle.alpha_type()), &texture),
             Err(TextureImageError::InvalidTexture(_))
@@ -1042,7 +1308,10 @@ mod tests {
         assert!(!renderer.unbind_image(&handle));
         assert!(matches!(
             renderer.encode_scene(&recording, 2, 2),
-            Err(Error::UnboundImage(_))
+            Err(SceneRenderError {
+                error: Error::UnboundImage(_),
+                ..
+            })
         ));
         // Rebinding affects new commands without invalidating earlier captured bindings.
         let replacement = device.create_texture(&descriptor);
@@ -1102,7 +1371,7 @@ mod tests {
 
     #[test]
     fn retained_images_survive_cache_clear() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         let old = retained_image_scene(&mut renderer, [255, 0, 0, 255]);
@@ -1114,7 +1383,7 @@ mod tests {
 
     #[test]
     fn inline_image_reuses_the_upload_and_keeps_sampling_metadata() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         let source = ImageData {
@@ -1143,7 +1412,7 @@ mod tests {
 
     #[test]
     fn retained_images_survive_cache_eviction() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         renderer.state.image_registry = HybridImageRegistry::new(0);
@@ -1155,7 +1424,7 @@ mod tests {
 
     #[test]
     fn reset_releases_retained_image_allocations() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         let mut scene = retained_image_scene(&mut renderer, [255, 0, 0, 255]);
@@ -1170,7 +1439,7 @@ mod tests {
 
     #[test]
     fn unused_images_are_still_evicted() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         renderer.state.image_registry = HybridImageRegistry::new(0);
@@ -1183,7 +1452,7 @@ mod tests {
 
     #[test]
     fn retained_images_reject_a_different_renderer() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         let scene = retained_image_scene(&mut renderer, [255, 0, 0, 255]);
@@ -1198,7 +1467,7 @@ mod tests {
 
     #[test]
     fn unfinished_image_recording_is_discarded() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         let scene = solid_scene(Color::from_rgb8(255, 0, 0), 8.0, 8.0);
@@ -1222,10 +1491,9 @@ mod tests {
 
     #[test]
     fn render_renders_encoded_scene() {
-        let Ok((device, queue)) = try_init_device_and_queue() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
-        let mut renderer = VelloHybridRenderer::new(device, queue);
 
         let mut scene = Scene::new();
         {
@@ -1246,7 +1514,7 @@ mod tests {
 
     #[test]
     fn one_axis_gaussian_blur_renders_in_device_space() {
-        let Some(mut renderer) = image_test_renderer() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
         for (filter_transform, blurred, sharp) in [
@@ -1276,11 +1544,45 @@ mod tests {
     }
 
     #[test]
-    fn render_source_renders_scene() {
-        let Ok((device, queue)) = try_init_device_and_queue() else {
+    fn wide_group_respects_renderer_layer_limits() {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
-        let mut renderer = VelloHybridRenderer::new(device, queue);
+        let (width, height) = (4800_u16, 8_u16);
+        let bounds = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        let mut scene = Scene::new();
+        let group = imaging::GroupRef::new()
+            .with_composite(imaging::Composite::new(peniko::BlendMode::default(), 0.5));
+        Painter::new(&mut scene).with_group(group, |p| p.fill_rect(bounds, Color::WHITE));
+
+        let native = renderer.encode_scene(&scene, width, height).unwrap();
+        let image = renderer.render(&native, width, height).unwrap();
+        assert_solid_rgba_image(&image, [255, 255, 255, 128]);
+
+        let mut memory = VelloHybridRenderer::default_memory_settings();
+        memory.layers_config.max_texture_size = SizeU16::new(1024);
+        let mut limited = VelloHybridRenderer::new_with_settings(
+            renderer.state.device.clone(),
+            renderer.state.queue.clone(),
+            RenderSettings::default().with_memory_settings(memory),
+        );
+        let native = limited.encode_scene(&scene, width, height).unwrap();
+        assert!(matches!(
+            limited.render(&native, width, height),
+            Err(Error::Render(RenderError::IntermediateTexture(
+                vello_gpu::IntermediateTextureError::TooLarge {
+                    max_width: 1024,
+                    ..
+                }
+            )))
+        ));
+    }
+
+    #[test]
+    fn render_source_renders_scene() {
+        let Some(mut renderer) = test_renderer() else {
+            return;
+        };
 
         let mut scene = Scene::new();
         {
@@ -1301,10 +1603,9 @@ mod tests {
 
     #[test]
     fn standalone_sink_glyphs_render_without_renderer_resources() {
-        let Ok((device, queue)) = try_init_device_and_queue() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
-        let mut renderer = VelloHybridRenderer::new(device, queue);
         let font = peniko::FontData::new(
             Blob::new(Arc::new(include_bytes!(
                 "../../test_assets/fonts/NotoSans-Regular.ttf"
@@ -1348,10 +1649,9 @@ mod tests {
 
     #[test]
     fn destructive_draws_only_affect_their_geometry() {
-        let Ok((device, queue)) = try_init_device_and_queue() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
-        let mut renderer = VelloHybridRenderer::new(device, queue);
         let mut scene = solid_scene(Color::from_rgb8(255, 0, 0), 32.0, 32.0);
         {
             let mut painter = Painter::new(&mut scene);
@@ -1585,10 +1885,9 @@ mod tests {
 
     #[test]
     fn app_owned_wgpu_renders() {
-        let Ok((device, queue)) = try_init_device_and_queue() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
-        let mut renderer = VelloHybridRenderer::new(device, queue);
 
         let mut scene = Scene::new();
         {
@@ -1609,10 +1908,9 @@ mod tests {
 
     #[test]
     fn native_scene_with_image_brush_survives_resize() {
-        let Ok((device, queue)) = try_init_device_and_queue() else {
+        let Some(mut renderer) = test_renderer() else {
             return;
         };
-        let mut renderer = VelloHybridRenderer::new(device, queue);
 
         let image = ImageData {
             data: Blob::new(Arc::new([

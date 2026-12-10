@@ -1,6 +1,6 @@
 [package]
 name = "imaging_vello_hybrid"
-version = "0.0.2"
+version = "0.0.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,7 +16,7 @@ imaging = { features = ["std"], workspace = true }
 imaging_wgpu = { default-features = false, workspace = true }
 kurbo = { default-features = true, workspace = true }
 peniko = { default-features = true, workspace = true }
-skrifa = "0.49.0"
+skrifa = "0.50.0"
 vello_common = { default-features = true, workspace = true }
 vello_gpu = { features = ["all_shader_features", "text", "wgpu"], workspace = true }
 wgpu = { features = [
@@ -28,7 +28,7 @@ wgpu = { features = [
 workspace = true
 
 [dev-dependencies]
-pollster = "0.4.0"
+pollster.workspace = true
 wgpu = { default-features = true, workspace = true }
 
 [package.metadata.docs.rs]

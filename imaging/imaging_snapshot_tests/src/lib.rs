@@ -20,13 +20,10 @@ use imaging_skia as _;
 #[cfg(feature = "tiny_skia")]
 use imaging_tiny_skia as _;
 
-#[cfg(feature = "vello_hybrid")]
-use imaging_vello_hybrid as _;
+#[cfg(any(feature = "skia_gpu", feature = "vello", feature = "vello_hybrid"))]
+pub mod gpu;
 
-#[cfg(feature = "vello")]
-use imaging_vello as _;
-
-#[cfg(any(feature = "vello", feature = "vello_hybrid"))]
+#[cfg(any(feature = "skia_gpu", feature = "vello", feature = "vello_hybrid"))]
 use wgpu as _;
 
 pub mod cases;

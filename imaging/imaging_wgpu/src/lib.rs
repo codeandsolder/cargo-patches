@@ -10,13 +10,17 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
+mod headless;
+
 use imaging::render::{BackendError, ImageRenderer, RenderSource};
 use std::boxed::Box;
 
+pub use headless::{HeadlessDevice, HeadlessInitError, request_headless_device};
 pub use wgpu;
 
 /// Failure to bind a texture to an external image.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextureImageError {
     /// Texture dimensions, usage, or layout do not match the image.
     InvalidTexture(&'static str),
@@ -88,6 +92,7 @@ pub fn validate_image_texture(
 
 /// Shared texture-render-target failures surfaced by texture renderers.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TextureTargetError {
     /// The supplied texture target is not compatible with the renderer.
     InvalidTarget(&'static str),
@@ -126,6 +131,7 @@ impl core::error::Error for TextureTargetError {}
 
 /// Shared texture-rendering error type for `wgpu` texture renderers.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum TextureRendererError {
     /// Source/content-related failure.
     Content(imaging::render::RenderContentError),
@@ -201,8 +207,17 @@ pub trait TextureRenderer: ImageRenderer {
     /// Concrete caller-owned target type consumed by this renderer.
     type TextureTarget;
 
-    /// Owned texture type returned by [`Self::render_source_texture`].
-    type Texture;
+    /// Create a renderer using an existing wgpu adapter, device, and queue.
+    ///
+    /// Supply the adapter that created the device and the queue returned with that device.
+    /// Clone the handles before calling if the application also needs to retain them.
+    fn create(
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Result<Self, TextureRendererError>
+    where
+        Self: Sized;
 
     /// Return the `wgpu` texture formats this renderer can draw into directly.
     ///
@@ -220,11 +235,11 @@ pub trait TextureRenderer: ImageRenderer {
         target: Self::TextureTarget,
     ) -> Result<(), TextureRendererError>;
 
-    /// Render a source and return a backend-owned texture.
+    /// Render a source and return the resulting [`wgpu::Texture`].
     fn render_source_texture(
         &mut self,
         source: &mut dyn RenderSource,
         width: u32,
         height: u32,
-    ) -> Result<Self::Texture, TextureRendererError>;
+    ) -> Result<wgpu::Texture, TextureRendererError>;
 }

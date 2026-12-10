@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use core::fmt;
 use kurbo::{Affine, Rect};
 
-use crate::{record::ValidateError, validation::filter_is_valid};
+use crate::validation::{ValidationError, color_is_finite, filter_is_valid};
 
 use super::{
     ColorMatrix, CompositeOperator, Filter, FilterGraph, FilterId, FilterInput,
@@ -14,6 +14,7 @@ use super::{
 
 /// Invalid data in a filter graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FilterGraphError {
     /// The overall filter region was invalid.
     InvalidRegion,
@@ -35,7 +36,7 @@ pub enum FilterGraphError {
         /// Image primitive with an invalid scene.
         primitive: FilterId,
         /// Error in the retained scene.
-        error: Box<ValidateError>,
+        error: Box<ValidationError>,
     },
 }
 
@@ -132,7 +133,6 @@ fn rect_is_valid(rect: Rect) -> bool {
 fn parameters_are_valid(kind: &FilterPrimitiveKind, transform: Affine) -> bool {
     use FilterPrimitiveKind as Kind;
 
-    let color_is_finite = |color: &peniko::Color| color.components.into_iter().all(f32::is_finite);
     match kind {
         Kind::Blend { .. } | Kind::Image { .. } | Kind::Merge { .. } | Kind::Tile { .. } => true,
         Kind::ColorMatrix { matrix, .. } => match matrix {
@@ -184,19 +184,16 @@ fn parameters_are_valid(kind: &FilterPrimitiveKind, transform: Affine) -> bool {
             std_deviation,
             color,
             ..
-        } => {
-            color_is_finite(color)
-                && filter_is_valid(
-                    &Filter::DropShadow {
-                        dx: offset.x,
-                        dy: offset.y,
-                        std_deviation_x: std_deviation.x,
-                        std_deviation_y: std_deviation.y,
-                        color: *color,
-                    },
-                    transform,
-                )
-        }
+        } => filter_is_valid(
+            &Filter::DropShadow {
+                dx: offset.x,
+                dy: offset.y,
+                std_deviation_x: std_deviation.x,
+                std_deviation_y: std_deviation.y,
+                color: *color,
+            },
+            transform,
+        ),
         Kind::Flood { color } => color_is_finite(color),
         Kind::GaussianBlur { std_deviation, .. }
         | Kind::Morphology {
@@ -272,7 +269,7 @@ mod tests {
     use crate::{
         GroupRef, PaintSink, Painter,
         record::Scene,
-        validation::{ValidatingSink, ValidationError},
+        validation::{ValidatingSink, ValidationErrorKind},
     };
 
     fn graph() -> FilterGraph {
@@ -385,13 +382,15 @@ mod tests {
             graph.validate(),
             Err(FilterGraphError::InvalidImage {
                 primitive: FilterId(0),
-                error: Box::new(ValidateError::UnbalancedPopGroup { contexts: vec![] }),
+                error: Box::new(ValidationError::new(
+                    ValidationErrorKind::UnbalancedPopGroup
+                )),
             })
         );
     }
 
     #[test]
-    fn streaming_and_retained_preflight_report_graph_errors() {
+    fn streaming_and_retained_validation_report_graph_errors() {
         let mut graph = graph();
         graph.output = FilterInput::Result(FilterId(9));
         let group = GroupRef::new().with_filter_graph(&graph);
@@ -400,7 +399,9 @@ mod tests {
         sink.push_group(group.clone());
         assert_eq!(
             sink.finish(),
-            Err(ValidationError::InvalidFilterGraph(error.clone()))
+            Err(ValidationError::new(
+                ValidationErrorKind::InvalidFilterGraph(error.clone())
+            ))
         );
         assert!(sink.inner().is_empty());
 
@@ -408,14 +409,14 @@ mod tests {
         Painter::new(&mut scene).with_context("graphic", None, |painter| {
             painter.with_group(group, |_| {});
         });
-        let Err(ValidateError::InvalidFilterGraph {
-            error: retained_error,
-            contexts,
-        }) = scene.validate()
-        else {
-            panic!("expected graph validation error");
-        };
-        assert_eq!(retained_error, error);
-        assert_eq!(contexts[0].label, "graphic");
+        let retained = scene.validate().unwrap_err();
+        assert_eq!(
+            retained.kind,
+            ValidationErrorKind::InvalidFilterGraph(error)
+        );
+        assert_eq!(
+            retained.contexts[0].as_ref(),
+            crate::ContextRef::label("graphic", None)
+        );
     }
 }

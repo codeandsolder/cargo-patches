@@ -1,6 +1,6 @@
 [package]
 name = "imaging_vello_cpu"
-version = "0.0.2"
+version = "0.0.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -17,7 +17,7 @@ imaging.workspace = true
 kurbo.workspace = true
 peniko.workspace = true
 vello_common.workspace = true
-vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], path = "../../vello_cpu", version = "0.4.0" }
+vello_cpu = { default-features = false, features = ["text", "u8_pipeline"], path = "../../vello_cpu", version = "0.5.0" }
 
 [lints]
 workspace = true

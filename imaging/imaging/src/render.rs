@@ -10,7 +10,7 @@
 //! - [`RenderSource`] abstracts "something that can paint into a sink".
 //! - [`ImageRenderer`] renders a source into caller-owned image buffers.
 
-use crate::{PaintSink, RgbaImage, record};
+use crate::{PaintSink, RgbaImage, record, validation::ValidatingSink};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -29,6 +29,20 @@ pub trait RenderSource {
 
     /// Emit drawing commands into the provided sink.
     fn paint_into(&mut self, sink: &mut dyn PaintSink);
+
+    /// Paint after [`Self::validate`] succeeds, checking commands produced on the fly.
+    ///
+    /// Renderers call `validate` before preparing their output target, then call this method
+    /// once. An immediate source may emit a valid prefix before returning an error. A retained
+    /// scene replays directly because preflight already checked all of its commands.
+    fn paint_after_validation(
+        &mut self,
+        sink: &mut dyn PaintSink,
+    ) -> Result<(), record::ValidateError> {
+        let mut validating = ValidatingSink::new(sink);
+        self.paint_into(&mut validating);
+        validating.finish()
+    }
 }
 
 impl RenderSource for record::Scene {
@@ -39,6 +53,14 @@ impl RenderSource for record::Scene {
     fn paint_into(&mut self, sink: &mut dyn PaintSink) {
         record::replay(self, sink);
     }
+
+    fn paint_after_validation(
+        &mut self,
+        sink: &mut dyn PaintSink,
+    ) -> Result<(), record::ValidateError> {
+        self.paint_into(sink);
+        Ok(())
+    }
 }
 
 impl RenderSource for &record::Scene {
@@ -48,6 +70,14 @@ impl RenderSource for &record::Scene {
 
     fn paint_into(&mut self, sink: &mut dyn PaintSink) {
         record::replay(self, sink);
+    }
+
+    fn paint_after_validation(
+        &mut self,
+        sink: &mut dyn PaintSink,
+    ) -> Result<(), record::ValidateError> {
+        self.paint_into(sink);
+        Ok(())
     }
 }
 
@@ -60,11 +90,52 @@ where
     }
 }
 
+/// A backend failure with the authored drawing scopes active at the failing command.
+#[derive(Debug)]
+pub struct SceneRenderError<E> {
+    /// The original backend error.
+    pub error: E,
+    /// Authored scopes from outermost to innermost.
+    ///
+    /// Failures outside command translation can leave this empty. Shared validation
+    /// errors carry their own context in the original error.
+    pub contexts: Vec<record::ContextNote>,
+}
+
+impl<E> From<E> for SceneRenderError<E> {
+    fn from(error: E) -> Self {
+        Self {
+            error,
+            contexts: Vec::new(),
+        }
+    }
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for SceneRenderError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.error, f)?;
+        for context in &self.contexts {
+            write!(f, "\n  {context}")?;
+            if let Some(source) = &context.source {
+                write!(f, " @ {}:{}:{}", source.file, source.line, source.column)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<E: core::error::Error + 'static> core::error::Error for SceneRenderError<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// Shared source/content failures surfaced by renderer traits.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RenderContentError {
-    /// The source failed shared retained-scene validation before rendering.
-    InvalidScene(record::ValidateError),
+    /// The source failed shared validation before or during painting.
+    InvalidSource(record::ValidateError),
     /// An external image has no binding on the active renderer.
     UnboundImage(crate::ExternalImage),
     /// The backend could not decode or use the supplied font data.
@@ -76,9 +147,14 @@ pub enum RenderContentError {
 impl core::fmt::Display for RenderContentError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::InvalidScene(error) => core::fmt::Display::fmt(error, f),
+            Self::InvalidSource(error) => core::fmt::Display::fmt(error, f),
             Self::UnboundImage(image) => {
-                write!(f, "external image has no renderer binding: {image:?}")
+                write!(
+                    f,
+                    "external image ({} × {}) has no renderer binding",
+                    image.width(),
+                    image.height()
+                )
             }
             Self::InvalidFontData => f.write_str("backend could not decode font data"),
             Self::InvalidGlyphId => f.write_str("backend could not represent a glyph identifier"),
@@ -89,7 +165,7 @@ impl core::fmt::Display for RenderContentError {
 impl core::error::Error for RenderContentError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
-            Self::InvalidScene(error) => Some(error),
+            Self::InvalidSource(error) => Some(error),
             Self::InvalidFontData | Self::InvalidGlyphId | Self::UnboundImage(_) => None,
         }
     }
@@ -97,6 +173,7 @@ impl core::error::Error for RenderContentError {
 
 /// Shared unsupported-feature failures surfaced by renderer traits.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RenderUnsupportedError {
     /// An image brush was encountered on a backend that cannot render it.
     ImageBrush,
@@ -136,6 +213,7 @@ impl core::error::Error for RenderUnsupportedError {}
 
 /// Shared GPU readback failures surfaced by image renderers.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum GpuReadbackError {
     /// A GPU readback required for image output failed while polling the device.
     DevicePoll,
@@ -161,6 +239,7 @@ impl core::error::Error for GpuReadbackError {}
 
 /// Image-target-specific failures surfaced by image renderers.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ImageTargetError {
     /// The supplied image target is not compatible with the renderer output.
     InvalidTarget(&'static str),
@@ -233,6 +312,7 @@ pub type BackendError = dyn core::error::Error + Send + Sync + 'static;
 
 /// Shared image-rendering error type for image renderers.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ImageRendererError {
     /// Source/content-related failure.
     Content(RenderContentError),
@@ -366,7 +446,9 @@ pub trait ImageRenderer {
     /// Render a source into a caller-provided image buffer.
     ///
     /// Renderers should treat the target as a fresh output and may clear or overwrite any
-    /// existing contents before drawing.
+    /// existing contents before drawing. Call [`RenderSource::validate`] before clearing a
+    /// direct target, then [`RenderSource::paint_after_validation`] to check streaming commands.
+    /// A streaming validation error can leave a direct target partially drawn.
     fn render_source_into(
         &mut self,
         source: &mut dyn RenderSource,

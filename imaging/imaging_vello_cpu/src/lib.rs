@@ -24,7 +24,7 @@
 //! use kurbo::Rect;
 //! use peniko::{Brush, Color};
 //!
-//! fn main() -> Result<(), imaging_vello_cpu::Error> {
+//! fn main() -> Result<(), imaging_vello_cpu::SceneRenderError> {
 //!     let paint = Brush::Solid(Color::from_rgb8(0x2a, 0x6f, 0xdb));
 //!     let mut scene = record::Scene::new();
 //!
@@ -75,10 +75,10 @@ use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use imaging::{
-    BlurredRoundedRect, ClipRef, Composite, FillRef, Filter, GeometryRef, GlyphRunRef, GroupRef,
-    MaskMode, PaintSink, RgbaImage, StrokeRef,
+    BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, Filter, GeometryRef, GlyphRunRef,
+    GroupRef, MaskMode, PaintSink, RgbaImage, StrokeRef,
     filter::FilterEffectsRef,
-    record::{Scene, ValidateError, replay, replay_transformed},
+    record::{ContextNote, Scene, ValidateError, replay, replay_transformed},
     render::{
         ImageBufferFormat, ImageBufferTarget, ImageRenderer, ImageRendererError, ImageTargetError,
         RenderContentError, RenderSource, RenderUnsupportedError,
@@ -88,14 +88,18 @@ use kurbo::{Affine, Shape as _};
 use peniko::{BlendMode, Brush, Fill, Style};
 use vello_common::filter_effects::{EdgeMode, Filter as VelloFilter, FilterPrimitive};
 use vello_common::paint::{Image as VelloImage, ImageSource};
+pub use vello_cpu::HintCacheConfig;
 use vello_cpu::kurbo::{BezPath, StrokeOpts, stroke};
-use vello_cpu::{Glyph as VelloGlyph, Pixmap, PixmapMut, RenderContext, RenderSettings, Resources};
+use vello_cpu::{
+    Glyph as VelloGlyph, Pixmap, PixmapMut, RenderContext, RenderSettings, ResetOptions, Resources,
+};
 
 /// Errors that can occur when rendering via Vello CPU.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
-    /// The scene is invalid (unbalanced stacks).
-    InvalidScene(ValidateError),
+    /// The source failed shared paint validation.
+    InvalidSource(ValidateError),
     /// This renderer cannot sample externally bound images.
     UnsupportedExternalImage,
     /// A filter configuration could not be translated.
@@ -106,21 +110,46 @@ pub enum Error {
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidSource(err) => core::fmt::Display::fmt(err, f),
+            Self::UnsupportedExternalImage => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::ExternalImage, f)
+            }
+            Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::Internal(message) => write!(f, "Vello CPU renderer error: {message}"),
+        }
     }
 }
 
-impl core::error::Error for Error {}
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidSource(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// A Vello CPU scene failure with authored context when a command could be attributed.
+pub type SceneRenderError = imaging::render::SceneRenderError<Error>;
+
+#[derive(Debug, Default)]
+struct ContextTrace {
+    active: Vec<ContextNote>,
+    failure: Vec<ContextNote>,
+}
 
 /// Renderer that executes `imaging` commands using `vello_cpu`.
 #[derive(Debug)]
 pub struct VelloCpuRenderer {
     ctx: RenderContext,
     resources: Resources,
+    hint_cache_config: HintCacheConfig,
     width: u16,
     height: u16,
     tolerance: f64,
     error: Option<Error>,
+    context_trace: Option<ContextTrace>,
     clip_depth: u32,
     group_layers: Vec<usize>,
     mask_cache: VecDeque<CachedMask>,
@@ -147,14 +176,30 @@ impl VelloCpuRenderer {
     /// Scene rendering methods resize this target on demand. The renderer uses Vello CPU's
     /// `OptimizeSpeed` mode by default to keep snapshots stable.
     pub fn new(width: u16, height: u16) -> Self {
+        Self::new_with_hint_cache_config(width, height, HintCacheConfig::default())
+    }
+
+    /// Create a renderer with an explicit cache limit for glyph hinting instances.
+    ///
+    /// Glifo caches separate instances for combinations of font, size, and variation
+    /// coordinates. Increase the limit when a regular workload uses more combinations
+    /// than the default can retain. This setting survives resizes and
+    /// [`Self::reset_and_shrink`].
+    pub fn new_with_hint_cache_config(
+        width: u16,
+        height: u16,
+        hint_cache_config: HintCacheConfig,
+    ) -> Self {
         let ctx = RenderContext::new_with(width, height, RenderSettings::default());
         Self {
             ctx,
-            resources: Resources::new(),
+            resources: Resources::with_hint_cache_config(hint_cache_config),
+            hint_cache_config,
             width,
             height,
             tolerance: 0.1,
             error: None,
+            context_trace: None,
             clip_depth: 0,
             group_layers: Vec::new(),
             mask_cache: VecDeque::new(),
@@ -169,12 +214,19 @@ impl VelloCpuRenderer {
         }
     }
 
-    /// Reset the internal Vello CPU context and local error state.
+    /// Clear the current drawing and error state while retaining reusable allocations.
     pub fn reset(&mut self) {
-        self.ctx.reset();
-        self.error = None;
-        self.clip_depth = 0;
-        self.group_layers.clear();
+        self.reset_with(ResetOptions::default());
+    }
+
+    /// Clear the drawing and release allocations and cached resources from earlier renders.
+    ///
+    /// The renderer keeps its current target dimensions.
+    pub fn reset_and_shrink(&mut self) {
+        self.reset_with(ResetOptions {
+            shrink: true,
+            ..ResetOptions::default()
+        });
     }
 
     /// Drop any realized mask artifacts cached by the renderer.
@@ -186,43 +238,61 @@ impl VelloCpuRenderer {
         self.mask_cache.clear();
     }
 
-    fn resize(&mut self, width: u16, height: u16) {
-        if self.width == width && self.height == height {
-            return;
+    fn reset_with(&mut self, options: ResetOptions) {
+        let size = options.size.unwrap_or((self.width, self.height));
+        if options.shrink {
+            self.resources = Resources::with_hint_cache_config(self.hint_cache_config);
+            self.mask_cache = VecDeque::new();
+            self.group_layers = Vec::new();
+        } else if size != (self.width, self.height) {
+            self.clear_cached_masks();
         }
-
-        self.ctx = RenderContext::new_with(width, height, RenderSettings::default());
-        self.resources = Resources::new();
-        self.width = width;
-        self.height = height;
-        self.clear_cached_masks();
+        self.ctx.reset_with(options);
+        (self.width, self.height) = size;
         self.error = None;
+        if let Some(trace) = &mut self.context_trace {
+            trace.active.clear();
+            trace.failure.clear();
+        }
         self.clip_depth = 0;
         self.group_layers.clear();
     }
 
     /// Render a recorded scene into an RGBA8 image (unpremultiplied).
+    ///
+    /// Backend command failures include authored scopes, including those in applied masks.
+    /// Validation carries its own context in [`Error::InvalidSource`].
     pub fn render_scene_into(
         &mut self,
         scene: &Scene,
         width: u16,
         height: u16,
         image: &mut RgbaImage,
-    ) -> Result<(), Error> {
-        scene.validate().map_err(Error::InvalidScene)?;
-        self.resize(width, height);
-        self.reset();
+    ) -> Result<(), SceneRenderError> {
+        scene.validate().map_err(Error::InvalidSource)?;
+        self.reset_with(ResetOptions {
+            size: Some((width, height)),
+            shrink: false,
+        });
+        self.context_trace = Some(ContextTrace::default());
         replay(scene, self);
-        self.finish_into(image)
+        let result = self.finish_into(image);
+        let trace = self.context_trace.take().unwrap_or_default();
+        result.map_err(|error| SceneRenderError {
+            error,
+            contexts: trace.failure,
+        })
     }
 
     /// Render a recorded scene and return an RGBA8 image (unpremultiplied).
+    ///
+    /// Reports authored scopes on backend command failures, as in [`Self::render_scene_into`].
     pub fn render_scene(
         &mut self,
         scene: &Scene,
         width: u16,
         height: u16,
-    ) -> Result<RgbaImage, Error> {
+    ) -> Result<RgbaImage, SceneRenderError> {
         let mut image = RgbaImage::new(u32::from(width), u32::from(height));
         self.render_scene_into(scene, width, height, &mut image)?;
         Ok(image)
@@ -299,6 +369,9 @@ impl VelloCpuRenderer {
 
     fn set_error_once(&mut self, err: Error) {
         if self.error.is_none() {
+            if let Some(trace) = &mut self.context_trace {
+                trace.failure.clone_from(&trace.active);
+            }
             self.error = Some(err);
         }
     }
@@ -445,9 +518,17 @@ impl VelloCpuRenderer {
 
         let mut renderer = Self::new(self.width, self.height);
         renderer.set_tolerance(self.tolerance);
+        if self.context_trace.is_some() {
+            renderer.context_trace = Some(ContextTrace::default());
+        }
         replay_transformed(scene, &mut renderer, transform);
         if let Some(err) = renderer.error.take() {
             self.set_error_once(err);
+            if let (Some(trace), Some(mask_trace)) =
+                (&mut self.context_trace, renderer.context_trace.take())
+            {
+                trace.failure.extend(mask_trace.failure);
+            }
             return None;
         }
         if renderer.clip_depth != 0 {
@@ -521,11 +602,16 @@ impl ImageRenderer for VelloCpuRenderer {
             Self::checked_size(target.width, target.height).map_err(map_image_renderer_error)?;
         source
             .validate()
-            .map_err(Error::InvalidScene)
+            .map_err(Error::InvalidSource)
             .map_err(map_image_renderer_error)?;
-        self.resize(width, height);
-        self.reset();
-        source.paint_into(self);
+        self.reset_with(ResetOptions {
+            size: Some((width, height)),
+            shrink: false,
+        });
+        source
+            .paint_after_validation(self)
+            .map_err(Error::InvalidSource)
+            .map_err(map_image_renderer_error)?;
         self.finish_into_target(target)
             .map_err(map_image_renderer_error)
     }
@@ -533,8 +619,8 @@ impl ImageRenderer for VelloCpuRenderer {
 
 fn map_image_renderer_error(error: Error) -> ImageRendererError {
     match error {
-        Error::InvalidScene(error) => {
-            ImageRendererError::Content(RenderContentError::InvalidScene(error))
+        Error::InvalidSource(error) => {
+            ImageRendererError::Content(RenderContentError::InvalidSource(error))
         }
         Error::UnsupportedExternalImage => {
             ImageRendererError::Unsupported(RenderUnsupportedError::ExternalImage)
@@ -604,6 +690,7 @@ fn filter_to_vello(filter: Filter) -> Result<VelloFilter, Error> {
         Filter::Blur {
             std_deviation_x,
             std_deviation_y,
+            edge_mode,
         } => {
             let (sigma_x, sigma_y) = (std_deviation_x as f32, std_deviation_y as f32);
             // Native blur planning computes its variance in f32.
@@ -613,7 +700,11 @@ fn filter_to_vello(filter: Filter) -> Result<VelloFilter, Error> {
             FilterPrimitive::GaussianBlur {
                 std_deviation_x: sigma_x,
                 std_deviation_y: sigma_y,
-                edge_mode: EdgeMode::None,
+                edge_mode: match edge_mode {
+                    imaging::filter::EdgeMode::None => EdgeMode::None,
+                    imaging::filter::EdgeMode::Duplicate => EdgeMode::Duplicate,
+                    imaging::filter::EdgeMode::Wrap => EdgeMode::Wrap,
+                },
             }
         }
         Filter::DropShadow {
@@ -647,19 +738,50 @@ fn filter_to_vello(filter: Filter) -> Result<VelloFilter, Error> {
             }
             FilterPrimitive::Offset { dx, dy }
         }
+        Filter::ColorMatrix { .. } => return Err(Error::UnsupportedFilter),
     };
     Ok(VelloFilter::from_primitive(primitive))
 }
 
 impl PaintSink for VelloCpuRenderer {
+    fn push_context(&mut self, context: ContextRef<'_>) {
+        if let Some(trace) = &mut self.context_trace {
+            trace.active.push(context.into());
+        }
+    }
+
+    fn pop_context(&mut self) {
+        if let Some(trace) = &mut self.context_trace {
+            trace.active.pop();
+        }
+    }
+
     fn push_clip(&mut self, clip: ClipRef<'_>) {
         if self.error.is_some() {
             return;
         }
-        let (xf, path, fill_rule) = self.clip_to_path(clip);
-        self.ctx.set_transform(xf);
-        self.ctx.set_fill_rule(fill_rule);
-        self.ctx.push_clip_path(&path);
+        // Vello intersects rectangular clips geometrically. Fractional clip edges
+        // need the path route to preserve their accumulated antialiasing coverage.
+        if let ClipRef::Fill {
+            transform,
+            shape: GeometryRef::Rect(rect),
+            fill_rule,
+        } = clip
+            && matches!(transform.as_coeffs(), [_, 0.0, 0.0, ..])
+            && {
+                let bounds = transform.transform_rect_bbox(rect);
+                bounds.is_finite() && bounds == bounds.round()
+            }
+        {
+            self.ctx.set_transform(transform);
+            self.ctx.set_fill_rule(fill_rule);
+            self.ctx.push_clip_rect(&rect);
+        } else {
+            let (transform, path, fill_rule) = self.clip_to_path(clip);
+            self.ctx.set_transform(transform);
+            self.ctx.set_fill_rule(fill_rule);
+            self.ctx.push_clip_path(&path);
+        }
         self.clip_depth += 1;
     }
 
@@ -720,9 +842,9 @@ impl PaintSink for VelloCpuRenderer {
             .push_layer(clip_path.as_ref(), blend, opacity, mask, None);
         self.ctx.set_transform(Affine::IDENTITY);
         let filter_layers = filters.len();
-        // Each native filter supports one primitive. Nest in reverse so the first filter runs first.
+        // Nest the filter layers in reverse so the first filter runs first.
         for filter in filters.into_iter().rev() {
-            let flood = matches!(filter.graph.primitives[0], FilterPrimitive::Flood { .. });
+            let flood = matches!(filter.graph.primitives()[0], FilterPrimitive::Flood { .. });
             self.ctx.push_filter_layer(filter);
             if flood {
                 // Flood has no source dependency. Seed full-surface bounds even for empty content.
@@ -873,6 +995,43 @@ mod tests {
     }
 
     #[test]
+    fn renderer_reports_parent_and_mask_context_for_first_failure() {
+        use imaging::{ContextRef, GroupRef, MaskMode, Painter, SourceLocationRef};
+
+        let mut scene = Scene::new();
+        let bounds = Rect::new(0.0, 0.0, 8.0, 8.0);
+        let widget = ContextRef::widget(21, Some(SourceLocationRef::new("widget.rs", 37, 5)));
+        let mask_scope = ContextRef::slot("selection mask", None);
+        let filter = Filter::ColorMatrix {
+            coefficients: [0.25; 20],
+        };
+        Painter::new(&mut scene).with_context_ref(widget, |painter| {
+            painter.with_masked_group(
+                MaskMode::Alpha,
+                |mask| {
+                    mask.with_context_ref(mask_scope, |mask| {
+                        mask.with_group(GroupRef::new().with_filters(&[filter]), |group| {
+                            group.fill_rect(bounds, Color::WHITE);
+                        });
+                    });
+                },
+                |content| content.fill_rect(bounds, Color::WHITE),
+            );
+        });
+
+        let mut renderer = VelloCpuRenderer::new(8, 8);
+        let failure = renderer.render_scene(&scene, 8, 8).unwrap_err();
+        assert!(matches!(failure.error, Error::UnsupportedFilter));
+        assert_eq!(
+            failure.contexts,
+            [ContextNote::from(widget), ContextNote::from(mask_scope)]
+        );
+        let unscoped = Scene::new();
+        assert!(renderer.render_scene(&unscoped, 8, 8).is_ok());
+        assert!(renderer.context_trace.is_none());
+    }
+
+    #[test]
     fn render_scene_reuses_cached_masks_for_identical_scenes() {
         let scene = masked_scene(MaskMode::Alpha);
         let mut renderer = VelloCpuRenderer::new(64, 64);
@@ -897,6 +1056,36 @@ mod tests {
 
         renderer.render_scene(&scene, 64, 64).unwrap();
         assert_eq!(renderer.mask_cache.len(), 1);
+    }
+
+    #[test]
+    fn resizing_and_shrinking_rebuild_size_dependent_masks() {
+        let scene = masked_scene(MaskMode::Alpha);
+        let hint_cache_config = HintCacheConfig { max_instances: 48 };
+        let mut renderer = VelloCpuRenderer::new_with_hint_cache_config(64, 64, hint_cache_config);
+
+        renderer.render_scene(&scene, 64, 64).unwrap();
+        assert_eq!(renderer.mask_cache.len(), 1);
+
+        let expected = VelloCpuRenderer::new(80, 72)
+            .render_scene(&scene, 80, 72)
+            .unwrap();
+        let resized = renderer.render_scene(&scene, 80, 72).unwrap();
+        assert!(
+            resized.data == expected.data,
+            "resize changed the masked drawing"
+        );
+        assert_eq!(renderer.mask_cache.len(), 1);
+
+        renderer.reset_and_shrink();
+        assert!(renderer.mask_cache.is_empty());
+        assert_eq!((renderer.width, renderer.height), (80, 72));
+        assert_eq!(renderer.hint_cache_config, hint_cache_config);
+        let rebuilt = renderer.render_scene(&scene, 80, 72).unwrap();
+        assert!(
+            rebuilt.data == expected.data,
+            "shrink changed the masked drawing"
+        );
     }
 
     #[test]
@@ -1121,7 +1310,10 @@ mod tests {
             scene.validate().unwrap();
             assert!(matches!(
                 renderer.render_scene(&scene, 32, 32),
-                Err(Error::UnsupportedFilter)
+                Err(SceneRenderError {
+                    error: Error::UnsupportedFilter,
+                    ..
+                })
             ));
         }
         assert!(

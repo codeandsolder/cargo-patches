@@ -37,7 +37,7 @@
 //! use kurbo::Rect;
 //! use peniko::{Brush, Color};
 //!
-//! fn main() -> Result<(), imaging_vello::Error> {
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let paint = Brush::Solid(Color::from_rgb8(0x2a, 0x6f, 0xdb));
 //!     let mut scene = record::Scene::new();
 //!
@@ -152,10 +152,10 @@ pub use scene::VelloScene;
 mod wgpu_support;
 
 use imaging::RgbaImage;
-use imaging::record::{Scene, ValidateError, replay};
+use imaging::record::{ContextNote, Scene, ValidateError};
 use imaging::render::{
     GpuReadbackError, ImageBufferFormat, ImageBufferTarget, ImageRenderer, ImageRendererError,
-    ImageTargetError, RenderContentError, RenderSource, RenderUnsupportedError,
+    ImageTargetError, RenderContentError, RenderSource, RenderUnsupportedError, SceneRenderError,
 };
 use imaging_wgpu::{TextureRenderer, TextureRendererError, TextureTargetError, TextureViewTarget};
 use kurbo::Rect;
@@ -173,9 +173,10 @@ pub use scene_sink::VelloSceneSink;
 
 /// Errors that can occur when rendering via Vello.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
-    /// The scene is invalid (unbalanced stacks).
-    InvalidScene(ValidateError),
+    /// The source failed shared paint validation.
+    InvalidSource(ValidateError),
     /// An external image has no binding on this renderer.
     UnboundImage(imaging::ExternalImage),
     /// The encoded scene belongs to a different renderer.
@@ -202,11 +203,41 @@ pub enum Error {
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::InvalidSource(err) => core::fmt::Display::fmt(err, f),
+            Self::UnboundImage(image) => write!(
+                f,
+                "external image ({} × {}) has no renderer binding",
+                image.width(),
+                image.height()
+            ),
+            Self::WrongRenderer => f.write_str("encoded scene belongs to a different renderer"),
+            Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::UnsupportedMask => core::fmt::Display::fmt(&RenderUnsupportedError::Mask, f),
+            Self::UnsupportedGlyphBlend => {
+                f.write_str("Vello glyphs require the default blend mode")
+            }
+            Self::UnsupportedBlurredRoundedRectBlend => {
+                f.write_str("Vello blurred rounded rectangles require the default blend mode")
+            }
+            Self::UnbalancedLayerStack => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::UnbalancedLayerStack, f)
+            }
+            Self::Render(err) => write!(f, "Vello rendering failed: {err}"),
+            Self::Internal(message) => write!(f, "Vello renderer error: {message}"),
+        }
     }
 }
 
-impl core::error::Error for Error {}
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::InvalidSource(error) => Some(error),
+            Self::Render(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct ExternalTexture {
@@ -256,29 +287,14 @@ impl VelloRendererState {
         })
     }
 
-    /// Lower a semantic [`imaging::record::Scene`] into an encoded [`VelloScene`].
-    fn encode_scene(&self, scene: &Scene, width: u32, height: u32) -> Result<VelloScene, Error> {
-        scene.validate().map_err(Error::InvalidScene)?;
-        let mut native = VelloScene::new();
-        let bounds = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        let mut sink = VelloSceneSink::with_bindings(
-            &mut native,
-            bounds,
-            &self.external_images,
-            &self.identity,
-        );
-        replay(scene, &mut sink);
-        sink.finish()?;
-        Ok(native)
-    }
-
     fn encode_source<S: RenderSource + ?Sized>(
         &self,
         source: &mut S,
         width: u32,
         height: u32,
+        error_contexts: Option<&mut Vec<ContextNote>>,
     ) -> Result<VelloScene, Error> {
-        source.validate().map_err(Error::InvalidScene)?;
+        source.validate().map_err(Error::InvalidSource)?;
         let mut native = VelloScene::new();
         let bounds = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
         let mut sink = VelloSceneSink::with_bindings(
@@ -287,8 +303,13 @@ impl VelloRendererState {
             &self.external_images,
             &self.identity,
         );
-        source.paint_into(&mut sink);
-        sink.finish()?;
+        if error_contexts.is_some() {
+            sink.enable_context_trace();
+        }
+        source
+            .paint_after_validation(&mut sink)
+            .map_err(Error::InvalidSource)?;
+        sink.finish_impl(error_contexts)?;
         Ok(native)
     }
 
@@ -351,13 +372,20 @@ impl VelloRenderer {
     }
 
     /// Lower a semantic [`imaging::record::Scene`] into an encoded [`VelloScene`].
+    ///
+    /// Encoding failures include authored scopes. Deferred masks inherit the scopes where
+    /// the group began. Validation carries its own context in [`Error::InvalidSource`].
+    /// GPU execution occurs when the encoded scene is rendered.
     pub fn encode_scene(
         &self,
-        scene: &Scene,
+        mut scene: &Scene,
         width: u32,
         height: u32,
-    ) -> Result<VelloScene, Error> {
-        self.state.encode_scene(scene, width, height)
+    ) -> Result<VelloScene, SceneRenderError<Error>> {
+        let mut contexts = Vec::new();
+        self.state
+            .encode_source(&mut scene, width, height, Some(&mut contexts))
+            .map_err(|error| SceneRenderError { error, contexts })
     }
 
     fn encode_source<S: RenderSource + ?Sized>(
@@ -366,7 +394,7 @@ impl VelloRenderer {
         width: u32,
         height: u32,
     ) -> Result<VelloScene, Error> {
-        self.state.encode_source(source, width, height)
+        self.state.encode_source(source, width, height, None)
     }
 
     /// Render an encoded [`VelloScene`] into a caller-provided texture view.
@@ -400,7 +428,14 @@ fn supported_image_formats() -> Vec<ImageBufferFormat> {
 
 impl TextureRenderer for VelloRenderer {
     type TextureTarget = TextureViewTarget;
-    type Texture = wgpu::Texture;
+
+    fn create(
+        _adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Result<Self, TextureRendererError> {
+        Self::new(device, queue).map_err(map_texture_renderer_error)
+    }
 
     fn supported_texture_formats(&self) -> Vec<wgpu::TextureFormat> {
         supported_texture_formats()
@@ -423,7 +458,7 @@ impl TextureRenderer for VelloRenderer {
         source: &mut dyn RenderSource,
         width: u32,
         height: u32,
-    ) -> Result<Self::Texture, TextureRendererError> {
+    ) -> Result<wgpu::Texture, TextureRendererError> {
         let native = self
             .encode_source(source, width, height)
             .map_err(map_texture_renderer_error)?;
@@ -553,8 +588,8 @@ fn map_texture_renderer_error(error: Error) -> TextureRendererError {
         Error::UnboundImage(image) => {
             TextureRendererError::Content(RenderContentError::UnboundImage(image))
         }
-        Error::InvalidScene(error) => {
-            TextureRendererError::Content(RenderContentError::InvalidScene(error))
+        Error::InvalidSource(error) => {
+            TextureRendererError::Content(RenderContentError::InvalidSource(error))
         }
         Error::UnsupportedFilter => {
             TextureRendererError::Unsupported(RenderUnsupportedError::Filter)
@@ -602,9 +637,11 @@ fn map_texture_to_image_error(error: TextureRendererError) -> ImageRendererError
                     "no supported GPU backend was available for the supplied wgpu setup",
                 ))
             }
+            other => ImageRendererError::backend(other),
         },
         TextureRendererError::Unsupported(error) => ImageRendererError::Unsupported(error),
         TextureRendererError::Backend(error) => ImageRendererError::Backend(error),
+        other => ImageRendererError::backend(other),
     }
 }
 
@@ -676,9 +713,25 @@ mod tests {
         Painter,
         render::{ImageBufferTarget, ImageTargetError},
     };
+    use imaging_wgpu::HeadlessInitError;
     use kurbo::Rect;
     use peniko::Color;
     use pollster::block_on;
+
+    #[test]
+    fn render_error_reports_native_cause() {
+        let error = Error::Render(vello::Error::NoCompatibleDevice);
+        let source = core::error::Error::source(&error).unwrap();
+
+        assert!(matches!(
+            source.downcast_ref::<vello::Error>(),
+            Some(vello::Error::NoCompatibleDevice)
+        ));
+        assert_eq!(
+            error.to_string(),
+            format!("Vello rendering failed: {source}")
+        );
+    }
 
     fn solid_scene(color: Color, width: f64, height: f64) -> Scene {
         let mut scene = Scene::new();
@@ -701,22 +754,8 @@ mod tests {
         }
     }
 
-    fn try_init_device_and_queue() -> Result<(wgpu::Device, wgpu::Queue), ()> {
-        block_on(async {
-            let instance = wgpu::Instance::default();
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions::default())
-                .await
-                .map_err(|_| ())?;
-            adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    label: Some("imaging_vello test device"),
-                    required_features: wgpu::Features::empty(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|_| ())
-        })
+    fn try_init_device_and_queue() -> Result<(wgpu::Device, wgpu::Queue), HeadlessInitError> {
+        block_on(imaging_wgpu::request_headless_device()).map(|gpu| (gpu.device, gpu.queue))
     }
 
     #[test]
@@ -767,11 +806,13 @@ mod tests {
         let handle = ExternalImage::new(2, 2, peniko::ImageAlphaType::AlphaPremultiplied);
         let brush = ImageBrush::new(handle.clone());
         let mut recording = Scene::new();
-        Painter::new(&mut recording).draw_image(&brush, kurbo::Affine::IDENTITY);
-        assert!(matches!(
-            renderer.encode_scene(&recording, 2, 2),
-            Err(Error::UnboundImage(_))
-        ));
+        let preview = imaging::ContextRef::slot("live preview", None);
+        Painter::new(&mut recording).with_context_ref(preview, |painter| {
+            painter.draw_image(&brush, kurbo::Affine::IDENTITY);
+        });
+        let failure = renderer.encode_scene(&recording, 2, 2).unwrap_err();
+        assert!(matches!(failure.error, Error::UnboundImage(_)));
+        assert_eq!(failure.contexts, [ContextNote::from(preview)]);
         assert!(matches!(
             renderer.bind_image(&ExternalImage::new(1, 2, handle.alpha_type()), &texture),
             Err(TextureImageError::InvalidTexture(_))
@@ -833,7 +874,10 @@ mod tests {
         assert!(!renderer.unbind_image(&handle));
         assert!(matches!(
             renderer.encode_scene(&recording, 2, 2),
-            Err(Error::UnboundImage(_))
+            Err(SceneRenderError {
+                error: Error::UnboundImage(_),
+                ..
+            })
         ));
         // Rebinding affects new commands without invalidating earlier captured bindings.
         let replacement = device.create_texture(&descriptor);
