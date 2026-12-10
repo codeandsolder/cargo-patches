@@ -1,56 +1,46 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 86ccd55..30b36ab 100644
+index b1b118a..f033c70 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -72,16 +72,12 @@ optional = true
+@@ -72,8 +72,8 @@ optional = true
  [dependencies.bon]
  version = "3.9.1"
  
 -[dependencies.cached]
--version = "0.59.0"
+-version = "2.0.2"
 +[dependencies.lru]
 +version = "0.19.2"
  
  [dependencies.indenter]
  version = "0.3.4"
- 
--[dependencies.insta]
--version = "1.47.1"
--features = ["redactions"]
--
- [dependencies.miette]
- version = "7.6.0"
- features = ["derive"]
 diff --git a/Cargo.toml.orig b/Cargo.toml.orig
-index b31c466..295f692 100644
+index 9c9ca58..3c22d26 100644
 --- a/Cargo.toml.orig
 +++ b/Cargo.toml.orig
-@@ -27,9 +27,8 @@ winnow-parser = ["dep:winnow"]
+@@ -27,7 +27,7 @@ winnow-parser = ["dep:winnow"]
  [dependencies]
  arbitrary = { version = "1.4.2", optional = true, features = ["derive"] }
  bon = "3.9.1"
--cached = "0.59.0"
+-cached = "2.0.2"
 +lru = "0.19.2"
  indenter = "0.3.4"
--insta = { version = "1.47.1", features = ["redactions"] }
  miette = { version = "7.6.0", optional = true, default-features = false, features = [
      "derive",
- ] }
 diff --git a/src/arithmetic.rs b/src/arithmetic.rs
-index ffa0bd1..f1de0be 100644
+index b1b0160..7a519d1 100644
 --- a/src/arithmetic.rs
 +++ b/src/arithmetic.rs
 @@ -9,14 +9,13 @@ use crate::error;
  ///
  /// * `input` - The arithmetic expression to parse, in string form.
  pub fn parse(input: &str) -> Result<ast::ArithmeticExpr, error::WordParseError> {
--    cacheable_parse(input.to_owned())
+-    cacheable_parse(input)
 -}
 -
--#[cached::proc_macro::cached(size = 64, result = true)]
--fn cacheable_parse(input: String) -> Result<ast::ArithmeticExpr, error::WordParseError> {
+-#[cached::macros::cached(max_size = 64, key = "String", convert = r#"{ input.to_owned() }"#)]
+-fn cacheable_parse(input: &str) -> Result<ast::ArithmeticExpr, error::WordParseError> {
 -    tracing::debug!(target: "arithmetic", "parsing arithmetic expression: '{input}'");
--    arithmetic::full_expression(input.as_str())
+-    arithmetic::full_expression(input)
 -        .map_err(|e| error::WordParseError::ArithmeticExpression(e.into()))
 +    static CACHE: crate::cache::ParseCache<String, ast::ArithmeticExpr> =
 +        std::sync::LazyLock::new(crate::cache::new);
@@ -144,10 +134,10 @@ index 0000000..2f8d0fc
 +    }
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index 1935e62..c8648bf 100644
+index 6600d92..0128e1b 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -11,6 +11,7 @@ pub mod readline_binding;
+@@ -18,6 +18,7 @@ pub mod readline_binding;
  pub mod test_command;
  pub mod word;
  
@@ -156,22 +146,27 @@ index 1935e62..c8648bf 100644
  mod parser;
  mod source;
 diff --git a/src/tokenizer.rs b/src/tokenizer.rs
-index ceee9e3..c14d7d8 100644
+index f765202..b80b72c 100644
 --- a/src/tokenizer.rs
 +++ b/src/tokenizer.rs
-@@ -491,15 +491,13 @@ pub fn tokenize_str_with_options(
+@@ -677,20 +677,13 @@ pub fn tokenize_str_with_options(
      input: &str,
      options: &TokenizerOptions,
  ) -> Result<Vec<Token>, TokenizerError> {
--    uncached_tokenize_string(input.to_owned(), options.to_owned())
+-    uncached_tokenize_string(input, options)
 -}
 -
--#[cached::proc_macro::cached(name = "TOKENIZE_CACHE", size = 64, result = true)]
+-#[cached::macros::cached(
+-    name = "TOKENIZE_CACHE",
+-    max_size = 64,
+-    key = "(String, TokenizerOptions)",
+-    convert = r#"{ (input.to_owned(), options.to_owned()) }"#
+-)]
 -fn uncached_tokenize_string(
--    input: String,
--    options: TokenizerOptions,
+-    input: &str,
+-    options: &TokenizerOptions,
 -) -> Result<Vec<Token>, TokenizerError> {
--    uncached_tokenize_str(input.as_str(), &options)
+-    uncached_tokenize_str(input, options)
 +    static CACHE: crate::cache::ParseCache<(String, TokenizerOptions), Vec<Token>> =
 +        std::sync::LazyLock::new(crate::cache::new);
 +    crate::cache::parse(
@@ -183,25 +178,29 @@ index ceee9e3..c14d7d8 100644
  
  /// Break the given input shell script string into tokens, returning the tokens.
 diff --git a/src/word.rs b/src/word.rs
-index 6413cb4..ca75497 100644
+index b575a0d..7a2c60a 100644
 --- a/src/word.rs
 +++ b/src/word.rs
-@@ -528,22 +528,19 @@ pub fn parse(
+@@ -531,26 +531,19 @@ pub fn parse(
      word: &str,
      options: &ParserOptions,
  ) -> Result<Vec<WordPieceWithSource>, error::WordParseError> {
--    cacheable_parse(word.to_owned(), options.to_owned())
+-    cacheable_parse(word, options)
 -}
 -
--#[cached::proc_macro::cached(size = 64, result = true)]
+-#[cached::macros::cached(
+-    max_size = 64,
+-    key = "(String, ParserOptions)",
+-    convert = r#"{ (word.to_owned(), options.to_owned()) }"#
+-)]
 -fn cacheable_parse(
--    word: String,
--    options: ParserOptions,
+-    word: &str,
+-    options: &ParserOptions,
 -) -> Result<Vec<WordPieceWithSource>, error::WordParseError> {
 -    tracing::debug!(target: "expansion", "Parsing word '{}'", word);
 -
--    let pieces = expansion_parser::unexpanded_word(word.as_str(), &options)
--        .map_err(|err| error::WordParseError::Word(word.clone(), err.into()))?;
+-    let pieces = expansion_parser::unexpanded_word(word, options)
+-        .map_err(|err| error::WordParseError::Word(word.to_owned(), err.into()))?;
 -
 -    tracing::debug!(target: "expansion", "Parsed word '{}' => {{{:?}}}", word, pieces);
 -
@@ -221,4 +220,4 @@ index 6413cb4..ca75497 100644
 +    )
  }
  
- /// Parse a heredoc body, treating `"` and `'` as literal characters.
+ /// Parse a heredoc body, treating `"` and `'` as literal characters. The same as
