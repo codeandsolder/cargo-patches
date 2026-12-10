@@ -136,3 +136,16 @@ check cover the narrow feature boundary.
 The `fuser-nix` family upgrades Fuser's Nix dependency to 0.32 so consumers
 can share the same syscall wrapper generation. Its consumer validation checks
 the updated API and the absence of the old Nix generation.
+
+## Tracing attribute macro Syn 3 migration
+
+The tracing-attributes family imports the exact 0.1.31 registry archive and
+uses Syn 3 (the patched minimum Rust version is 1.71). It delegates function
+signature emission to Syn's printer, retains the function modifier and type
+attributes, and uses the new explicit inferred-type AST variant. This avoids
+a second Syn major version in production consumers when combined with the
+existing openssl-macros family. Validation restores the two private upstream
+test helper crates from the archive's exact source commit, uses a single
+registry tracing identity, and runs the upstream integration tests plus
+signature preservation regressions. The upstream UI tests are stable-only.
+The private helpers are used only during validation and are not published.
