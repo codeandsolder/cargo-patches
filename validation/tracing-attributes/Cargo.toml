@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["tracing-attributes"]
+exclude = ["tracing-mock", "tracing-test"]
+[patch.crates-io]
+tracing-attributes = { path = "tracing-attributes" }

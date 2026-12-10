@@ -330,5 +330,12 @@
       "version": "0.19.0",
       "patch": "patches/fuser.patch"
     }
+  ],
+  "tracing-attributes": [
+    {
+      "name": "tracing-attributes",
+      "version": "0.1.31",
+      "patch": "patches/tracing-attributes.patch"
+    }
   ]
 }
