@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index a3f5301..6e7ed82 100644
+index dee711d..391f3bb 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -88,8 +88,8 @@ name = "serialize"
@@ -14,7 +14,7 @@ index a3f5301..6e7ed82 100644
  [dependencies.json-escape-simd]
  version = "3"
 diff --git a/Cargo.toml.orig b/Cargo.toml.orig
-index f0c9d1d..ccff3b8 100644
+index 00e427e..9c03837 100644
 --- a/Cargo.toml.orig
 +++ b/Cargo.toml.orig
 @@ -76,7 +76,7 @@ harness = false
@@ -27,10 +27,10 @@ index f0c9d1d..ccff3b8 100644
  napi = { version = "3", optional = true }
  napi-derive = { version = "3", optional = true }
 diff --git a/src/lib.rs b/src/lib.rs
-index 506dc1d..16cea41 100644
+index 7c173c9..9c2ec00 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -22,3 +22,31 @@ pub use sourcemap::{SourceMap, SourceMapParts};
+@@ -27,3 +27,31 @@ pub use sourcemap::{SourceMap, SourceMapParts};
  pub use sourcemap_builder::SourceMapBuilder;
  pub use sourcemap_visualizer::SourcemapVisualizer;
  pub use token::{SourceViewToken, Token, TokenChunk};
@@ -63,10 +63,10 @@ index 506dc1d..16cea41 100644
 +    output
 +}
 diff --git a/src/sourcemap.rs b/src/sourcemap.rs
-index 5ad4d02..89609bc 100644
+index 1d57602..cfb68f3 100644
 --- a/src/sourcemap.rs
 +++ b/src/sourcemap.rs
-@@ -89,8 +89,10 @@ impl<'a> SourceMap<'a> {
+@@ -103,8 +103,10 @@ impl<'a> SourceMap<'a> {
  
      /// Convert `SourceMap` to vlq sourcemap data url.
      pub fn to_data_url(&self) -> String {
@@ -80,7 +80,7 @@ index 5ad4d02..89609bc 100644
  
      /// Detach this `SourceMap` from its input buffer by allocating owned
 diff --git a/src/sourcemap_visualizer.rs b/src/sourcemap_visualizer.rs
-index 190a4a5..270827e 100644
+index d20e292..6fb7fea 100644
 --- a/src/sourcemap_visualizer.rs
 +++ b/src/sourcemap_visualizer.rs
 @@ -17,8 +17,7 @@ impl<'a, 'sm> SourcemapVisualizer<'a, 'sm> {
