@@ -32,8 +32,12 @@ public renderer shape used by the other `imaging_*` backends.
 The default `std` feature enables standard-library support. For an alloc-only build,
 disable default features and enable `libm`.
 
-Group filters are evaluated in destination coordinates. Transforms that require a rotated
-anisotropic or sheared blur kernel return [`Error::UnsupportedFilter`].
+The default `std` feature enables filter graphs, evaluated in filter-local coordinates.
+Graphs return [`Error::UnsupportedFilter`] for clips crossing a filtered group boundary,
+morphology with only one zero radius, or tiling whose source bounds cannot be determined.
+Convolution with duplicate or wrap edges requires its output inside the input bounds.
+Linear filter chains use destination coordinates. A chain that requires a rotated
+anisotropic or sheared blur kernel returns [`Error::UnsupportedFilter`].
 
 <!-- cargo-rdme end -->
 

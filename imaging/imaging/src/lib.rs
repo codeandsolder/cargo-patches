@@ -233,10 +233,40 @@ pub type NormalizedCoord = i16;
 pub enum MaskMode {
     /// Use the mask scene's alpha channel.
     Alpha,
-    /// Use the mask scene's luminance.
+    /// Weight the mask scene's RGB channels and multiply by its alpha.
+    Luminance {
+        /// Color space in which the luminance weights are applied.
+        color_space: MaskColorSpace,
+    },
+}
+
+/// RGB encoding used to compute luminance mask coverage.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MaskColorSpace {
+    /// Weight the nonlinear sRGB channels, as in an SVG mask with the default color interpolation.
+    Srgb,
+    /// Convert the RGB channels to linear-light sRGB before weighting them.
+    LinearSrgb,
+}
+
+impl MaskColorSpace {
+    /// Compute luminance mask coverage from a composited premultiplied sRGB pixel.
     ///
-    /// This follows SVG/CSS masking behavior where premultiplied RGB contributes to the mask value.
-    Luminance,
+    /// The result includes the pixel's alpha. Linear-light conversion first recovers the
+    /// straight RGB channels so alpha stays independent of the transfer curve.
+    #[must_use]
+    pub fn coverage(self, pixel: peniko::color::PremulColor<peniko::color::Srgb>) -> f32 {
+        let weighted_rgb = |[r, g, b, _]: [f32; 4]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        match self {
+            Self::Srgb => weighted_rgb(pixel.components),
+            Self::LinearSrgb => {
+                let linear = pixel
+                    .un_premultiply()
+                    .convert::<peniko::color::LinearSrgb>();
+                weighted_rgb(linear.components) * linear.components[3]
+            }
+        }
+    }
 }
 
 /// A solid-color rounded rectangle blurred with a gaussian filter.

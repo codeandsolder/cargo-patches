@@ -17,6 +17,7 @@ use imaging::{
         FilterColorSpace, FilterGraph, FilterId, FilterInput, FilterPrimitive, FilterPrimitiveKind,
     },
     record::Scene,
+    render::RenderUnsupportedError,
 };
 use kurbo::{Affine, Rect};
 use peniko::{Blob, Color, Compose, ImageAlphaType, ImageData, ImageFormat};
@@ -24,7 +25,169 @@ use std::sync::Arc;
 
 const SURFACE: Rect = Rect::new(0.0, 0.0, 16.0, 8.0);
 
-fn check_filter_graph_rejection(renderer: &mut dyn ImageRenderer) {
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_tiles_the_natural_bounds_of_the_selected_result() {
+    let graph = FilterGraph {
+        region: SURFACE,
+        primitives: vec![
+            FilterPrimitive {
+                subregion: Some(Rect::new(1.0, 0.0, 3.0, 8.0)),
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::Flood {
+                    color: Color::WHITE,
+                },
+            },
+            FilterPrimitive {
+                subregion: None,
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::Offset {
+                    input: FilterInput::Result(FilterId(0)),
+                    offset: kurbo::Vec2::new(3.0, 0.0),
+                },
+            },
+            FilterPrimitive {
+                subregion: None,
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::ColorMatrix {
+                    input: FilterInput::Result(FilterId(1)),
+                    matrix: imaging::filter::ColorMatrix::Saturate(1.0),
+                },
+            },
+            FilterPrimitive {
+                subregion: None,
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::Tile {
+                    input: FilterInput::Result(FilterId(2)),
+                },
+            },
+            FilterPrimitive {
+                subregion: None,
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::Flood {
+                    color: Color::BLACK,
+                },
+            },
+        ],
+        output: FilterInput::Result(FilterId(3)),
+    };
+    let mut scene = Scene::new();
+    Painter::new(&mut scene).with_group(GroupRef::new().with_filter_graph(&graph), |_| {});
+    let image = imaging_tiny_skia::TinySkiaRenderer::new()
+        .render_source(&mut &scene, 16, 8)
+        .unwrap();
+    assert!(image.data.iter().all(|&channel| channel == 255));
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_convolution_samples_the_input_outside_the_output_crop() {
+    let graph = FilterGraph {
+        region: SURFACE,
+        primitives: vec![
+            FilterPrimitive {
+                subregion: Some(Rect::new(3.0, 0.0, 4.0, 8.0)),
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::Flood {
+                    color: Color::WHITE,
+                },
+            },
+            FilterPrimitive {
+                subregion: Some(Rect::new(4.0, 0.0, 5.0, 8.0)),
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::ConvolveMatrix {
+                    input: FilterInput::Result(FilterId(0)),
+                    order: [3, 1],
+                    target: [1, 0],
+                    kernel: vec![0.0, 0.0, 1.0],
+                    divisor: 1.0,
+                    bias: 0.0,
+                    edge_mode: imaging::filter::EdgeMode::None,
+                    preserve_alpha: false,
+                },
+            },
+        ],
+        output: FilterInput::Result(FilterId(1)),
+    };
+    let mut scene = Scene::new();
+    Painter::new(&mut scene).with_group(GroupRef::new().with_filter_graph(&graph), |_| {});
+    let image = imaging_tiny_skia::TinySkiaRenderer::new()
+        .render_source(&mut &scene, 16, 8)
+        .unwrap();
+    for (index, pixel) in image.data.as_chunks::<4>().0.iter().enumerate() {
+        let expected = if index % 16 == 4 { [255; 4] } else { [0; 4] };
+        assert_eq!(*pixel, expected, "pixel {index}");
+    }
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_rejects_clips_that_cross_filter_graph_groups() {
+    let graph = FilterGraph {
+        region: SURFACE,
+        primitives: vec![],
+        output: FilterInput::SourceGraphic,
+    };
+    let group = GroupRef::new().with_filter_graph(&graph);
+    let clip = imaging::ClipRef::fill(Rect::new(2.0, 0.0, 4.0, 8.0));
+    let mut renderer = imaging_tiny_skia::TinySkiaRenderer::new();
+    for clip_first in [false, true] {
+        let mut scene = Scene::new();
+        let mut p = Painter::new(&mut scene);
+        if clip_first {
+            p.push_clip(clip.clone());
+            p.push_group(group.clone());
+            p.pop_clip();
+            p.fill_rect(SURFACE, Color::WHITE);
+            p.pop_group();
+        } else {
+            p.push_group(group.clone());
+            p.push_clip(clip.clone());
+            p.pop_group();
+            p.fill_rect(SURFACE, Color::WHITE);
+            p.pop_clip();
+        }
+        scene.validate().unwrap();
+        assert!(matches!(
+            renderer.render_source(&mut &scene, 16, 8),
+            Err(imaging_tiny_skia::Error::UnsupportedFilter)
+        ));
+    }
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_rejects_morphology_with_one_zero_radius() {
+    for radius in [kurbo::Vec2::new(2.0, 0.0), kurbo::Vec2::new(0.0, 2.0)] {
+        let graph = FilterGraph {
+            region: SURFACE,
+            primitives: vec![FilterPrimitive {
+                subregion: None,
+                color_space: FilterColorSpace::Srgb,
+                kind: FilterPrimitiveKind::Morphology {
+                    input: FilterInput::SourceGraphic,
+                    operator: imaging::filter::MorphologyOperator::Dilate,
+                    radius,
+                },
+            }],
+            output: FilterInput::Result(FilterId(0)),
+        };
+        let mut scene = Scene::new();
+        Painter::new(&mut scene).with_group(GroupRef::new().with_filter_graph(&graph), |p| {
+            p.fill_rect(Rect::new(2.0, 2.0, 4.0, 4.0), Color::WHITE);
+        });
+        scene.validate().unwrap();
+        assert!(matches!(
+            imaging_tiny_skia::TinySkiaRenderer::new().render_source(&mut &scene, 16, 8),
+            Err(imaging_tiny_skia::Error::UnsupportedFilter)
+        ));
+    }
+}
+
+fn check_filter_graph_rejection(
+    renderer: &mut dyn ImageRenderer,
+    expected: RenderUnsupportedError,
+) {
     let mut image = Scene::new();
     let brush = imaging::ImageBrush::new(imaging::ExternalImage::new(16, 8, ImageAlphaType::Alpha));
     Painter::new(&mut image).draw_image(&brush, Affine::IDENTITY);
@@ -59,9 +222,8 @@ fn check_filter_graph_rejection(renderer: &mut dyn ImageRenderer) {
         assert!(
             matches!(
                 renderer.render_source(&mut &scene, 16, 8),
-                Err(imaging::ImageRendererError::Unsupported(
-                    imaging::render::RenderUnsupportedError::Filter
-                ))
+                Err(imaging::ImageRendererError::Unsupported(error))
+                    if core::mem::discriminant(&error) == core::mem::discriminant(&expected)
             ),
             "filter graph requires an explicit capability error"
         );
@@ -340,7 +502,7 @@ fn check_filter_contract(renderer: &mut dyn ImageRenderer) {
             matches!(
                 renderer.render_source(&mut &unsupported, 16, 8),
                 Err(imaging::ImageRendererError::Unsupported(
-                    imaging::render::RenderUnsupportedError::Filter
+                    RenderUnsupportedError::Filter
                 ))
             ),
             "backend limits must be reported separately from invalid source parameters"
@@ -581,7 +743,7 @@ fn tiny_skia_alpha_masks() {
     let mut renderer = imaging_tiny_skia::TinySkiaRenderer::new();
     check_alpha_mask_contract(&mut renderer);
     check_filter_contract(&mut renderer);
-    check_filter_graph_rejection(&mut renderer);
+    check_filter_graph_rejection(&mut renderer, RenderUnsupportedError::ExternalImage);
 }
 
 #[test]
@@ -590,7 +752,7 @@ fn vello_cpu_alpha_masks() {
     let mut renderer = imaging_vello_cpu::VelloCpuRenderer::new(16, 8);
     check_alpha_mask_contract(&mut renderer);
     check_filter_contract(&mut renderer);
-    check_filter_graph_rejection(&mut renderer);
+    check_filter_graph_rejection(&mut renderer, RenderUnsupportedError::Filter);
 }
 
 #[test]
@@ -611,7 +773,7 @@ fn vello_alpha_masks() {
         return;
     };
     check_alpha_mask_contract(&mut renderer);
-    check_filter_graph_rejection(&mut renderer);
+    check_filter_graph_rejection(&mut renderer, RenderUnsupportedError::Filter);
 }
 
 #[test]
@@ -622,5 +784,5 @@ fn hybrid_alpha_masks() {
     };
     check_alpha_mask_contract(&mut renderer);
     check_filter_contract(&mut renderer);
-    check_filter_graph_rejection(&mut renderer);
+    check_filter_graph_rejection(&mut renderer, RenderUnsupportedError::Filter);
 }

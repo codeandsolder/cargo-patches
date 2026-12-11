@@ -8,7 +8,7 @@ mod filter;
 use hashbrown::HashMap;
 
 use imaging::{
-    Filter, MaskMode,
+    Filter, MaskColorSpace, MaskMode,
     filter::{
         FilterColorSpace, FilterGraph, FilterId, FilterInput, FilterPrimitive, FilterPrimitiveKind,
     },
@@ -16,7 +16,7 @@ use imaging::{
 use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape as _, Stroke};
 use peniko::{
     BlendMode, Blob, Brush, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
-    ImageData, ImageFormat, ImageQuality, Mix, color::ColorSpaceTag,
+    ImageData, ImageFormat, ImageQuality, InterpolationAlphaSpace, Mix, color::ColorSpaceTag,
 };
 use usvg::{Node, PaintOrder};
 
@@ -337,12 +337,6 @@ impl LowerCx {
             return mask_id;
         }
 
-        if mask.kind() == usvg::MaskType::Luminance
-            && mask.color_interpolation() == usvg::ColorInterpolation::LinearRGB
-        {
-            self.unsupported(UnsupportedFeatureKind::Mask, mask.id());
-        }
-
         // Definitions stay in mask-local coordinates and can be placed by multiple groups.
         // Finish dependencies before assigning an ID so nested definitions cannot share a slot.
         let children = self.lower_group(mask.root(), Affine::IDENTITY);
@@ -356,7 +350,16 @@ impl LowerCx {
             composite: imaging::Composite::default(),
             children,
         })];
-        let mask_id = self.store_mask(lower_mask_mode(mask.kind()), nodes);
+        let mode = match mask.kind() {
+            usvg::MaskType::Alpha => MaskMode::Alpha,
+            usvg::MaskType::Luminance => MaskMode::Luminance {
+                color_space: match mask.color_interpolation() {
+                    usvg::ColorInterpolation::SRGB => MaskColorSpace::Srgb,
+                    usvg::ColorInterpolation::LinearRGB => MaskColorSpace::LinearSrgb,
+                },
+            },
+        };
+        let mask_id = self.store_mask(mode, nodes);
         self.lowered_masks.insert(key, mask_id);
         mask_id
     }
@@ -546,13 +549,6 @@ fn affine_if_non_identity(transform: usvg::Transform) -> Option<Affine> {
     (!transform.is_identity()).then(|| convert_transform(transform))
 }
 
-fn lower_mask_mode(kind: usvg::MaskType) -> MaskMode {
-    match kind {
-        usvg::MaskType::Luminance => MaskMode::Luminance,
-        usvg::MaskType::Alpha => MaskMode::Alpha,
-    }
-}
-
 fn convert_color(color: usvg::Color, opacity: f32) -> peniko::Color {
     let alpha = opacity_to_u8(opacity);
     peniko::Color::from_rgba8(color.red, color.green, color.blue, alpha)
@@ -609,6 +605,7 @@ fn convert_linear_gradient(gradient: &usvg::LinearGradient) -> Gradient {
     )
     .with_extend(convert_extend(gradient.spread_method()))
     .with_interpolation_cs(gradient_color_space(gradient.color_interpolation()))
+    .with_interpolation_alpha_space(InterpolationAlphaSpace::Unpremultiplied)
     .with_stops(stops.as_slice())
 }
 
@@ -622,6 +619,7 @@ fn convert_radial_gradient(gradient: &usvg::RadialGradient) -> Gradient {
     )
     .with_extend(convert_extend(gradient.spread_method()))
     .with_interpolation_cs(gradient_color_space(gradient.color_interpolation()))
+    .with_interpolation_alpha_space(InterpolationAlphaSpace::Unpremultiplied)
     .with_stops(stops.as_slice())
 }
 

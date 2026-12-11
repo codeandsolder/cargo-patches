@@ -12,6 +12,17 @@ The latest release notes for `imaging_tiny_skia` are for [0.0.2](#002-2026-12-01
 
 ## [Unreleased]
 
+### Added
+
+- Evaluate group filter graphs with Filtra on standard-library targets, including branching,
+  per-primitive crops and color spaces, and recorded filter images. The linear filter-chain
+  path remains available on alloc-only targets.
+
+### Fixed
+
+- Support straight-alpha gradient interpolation and improve linear-light sRGB stop sampling.
+- Preserve the requested premultiplied interpolation for gradient stops with different opacities.
+
 ## [0.0.2][] (2026-12-01)
 
 This release has an [MSRV][] of 1.92.

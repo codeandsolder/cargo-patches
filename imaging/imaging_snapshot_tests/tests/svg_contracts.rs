@@ -53,13 +53,105 @@ fn linear_light_gradient() {
           <rect width='32' height='16' fill='url(#g)'/>",
         Affine::IDENTITY,
     );
-    let pixel = &image.data[15 * 4..16 * 4];
-    // Linear intensity 0.5 encodes to about 188 in sRGB.
-    assert!(
-        pixel[..3].iter().all(|value| value.abs_diff(188) <= 2),
-        "{pixel:?}"
+    for (x, pixel) in (0_u16..32).zip(image.data.as_chunks::<4>().0) {
+        let t = ((f64::from(x) + 0.5) / 31.0).min(1.0);
+        let encoded = if t <= 0.003_130_8 {
+            t * 12.92
+        } else {
+            1.055 * t.powf(1.0 / 2.4) - 0.055
+        };
+        let expected = (encoded * 255.0).round();
+        assert!(
+            pixel[..3]
+                .iter()
+                .all(|&value| (f64::from(value) - expected).abs() <= 1.0),
+            "linear-light pixel at x={x}: {pixel:?}, expected {expected}"
+        );
+        assert_eq!(pixel[3], 255, "gradient should be opaque: {pixel:?}");
+    }
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn svg_gradient_interpolates_straight_color_with_varying_opacity() {
+    let image = render(
+        &mut imaging_tiny_skia::TinySkiaRenderer::new(),
+        "<defs><linearGradient id='g' color-interpolation='linearRGB'
+                  gradientUnits='userSpaceOnUse' x1='0' x2='31'>
+              <stop offset='0' stop-color='red'/>
+              <stop offset='1' stop-color='blue' stop-opacity='0'/>
+          </linearGradient></defs>
+          <rect width='32' height='16' fill='url(#g)'/>",
+        Affine::IDENTITY,
     );
-    assert_eq!(pixel[3], 255, "gradient should be opaque: {pixel:?}");
+    let pixel = &image.data[15 * 4..16 * 4];
+    let expected = [188, 0, 188, 128];
+    assert!(
+        pixel
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 2),
+        "linear-light midpoint: {pixel:?}, expected {expected:?}"
+    );
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn linear_light_gradient_keeps_authored_stop_on_short_segment() {
+    let image = render(
+        &mut imaging_tiny_skia::TinySkiaRenderer::new(),
+        "<defs><linearGradient id='g' color-interpolation='linearRGB'
+                  gradientUnits='userSpaceOnUse' x1='.5' x2='32.5'>
+              <stop offset='0' stop-color='black'/>
+              <stop offset='.5' stop-color='black'/>
+              <stop offset='.50000762939453125' stop-color='white'/>
+              <stop offset='1' stop-color='white'/>
+          </linearGradient></defs>
+          <rect width='32' height='16' fill='url(#g)'/>",
+        Affine::IDENTITY,
+    );
+    let pixels = image.data.as_chunks::<4>().0;
+    assert_eq!(pixels[16], [0, 0, 0, 255]);
+    assert_eq!(pixels[17], [255, 255, 255, 255]);
+}
+
+#[cfg(any(feature = "tiny_skia", feature = "skia", feature = "vello_cpu"))]
+fn linear_luminance_mask(renderer: &mut dyn ImageRenderer) {
+    let image = render(
+        renderer,
+        "<defs><mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='32' height='16'
+                  color-interpolation='linearRGB'>
+            <rect width='8' height='16' fill='#808080'/>
+            <rect x='8' width='8' height='16' fill='#808080' opacity='.5'/>
+            <rect x='16' width='8' height='16' fill='red' opacity='.5'/>
+        </mask></defs>
+        <rect width='32' height='16' fill='white' mask='url(#m)'/>",
+        Affine::IDENTITY,
+    );
+    assert_alpha(&image, |x, _| match x {
+        0..8 => 55,
+        8..16 => 28,
+        16..24 => 27,
+        _ => 0,
+    });
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_linear_luminance_mask() {
+    linear_luminance_mask(&mut imaging_tiny_skia::TinySkiaRenderer::new());
+}
+
+#[cfg(feature = "skia")]
+#[test]
+fn skia_linear_luminance_mask() {
+    linear_luminance_mask(&mut imaging_skia::SkiaCpuRenderer::new());
+}
+
+#[cfg(feature = "vello_cpu")]
+#[test]
+fn vello_cpu_linear_luminance_mask() {
+    linear_luminance_mask(&mut imaging_vello_cpu::VelloCpuRenderer::new(32, 16));
 }
 
 fn transformed_clip(renderer: &mut dyn ImageRenderer) {
@@ -419,6 +511,86 @@ fn graph_offset_crops_its_result() {
         &mut imaging_skia::SkiaCpuRenderer::new(),
         "<feColorMatrix type='saturate' values='1'/>",
     );
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_graph_offset_crops_its_result() {
+    offset_crops_its_result(
+        &mut imaging_tiny_skia::TinySkiaRenderer::new(),
+        "<feColorMatrix type='saturate' values='1'/>",
+    );
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_filter_graph_composites_a_branched_shadow() {
+    let image = render(
+        &mut imaging_tiny_skia::TinySkiaRenderer::new(),
+        "<defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>
+            <feOffset in='SourceAlpha' dx='4' result='shifted'/>
+            <feFlood flood-color='blue' result='blue'/>
+            <feComposite in='blue' in2='shifted' operator='in' result='shadow'/>
+            <feMerge><feMergeNode in='shadow'/><feMergeNode in='SourceGraphic'/></feMerge>
+        </filter></defs>
+        <rect x='2' y='3' width='3' height='4' fill='red' filter='url(#f)'/>",
+        Affine::IDENTITY,
+    );
+    let pixels = image.data.as_chunks::<4>().0;
+    for (index, pixel) in pixels.iter().enumerate() {
+        let (x, y) = (index % 32, index / 32);
+        let expected = match (x, y) {
+            (2..=4, 3..=6) => [255, 0, 0, 255],
+            (6..=8, 3..=6) => [0, 0, 255, 255],
+            _ => [0; 4],
+        };
+        assert_eq!(*pixel, expected, "color at ({x}, {y})");
+    }
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_filter_graph_places_a_retained_image() {
+    let image = render(
+        &mut imaging_tiny_skia::TinySkiaRenderer::new(),
+        "<defs><rect id='image' width='2' height='3' fill='red'/>
+            <filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='24' height='12'>
+                <feImage href='#image' x='10' y='6' width='8' height='6'/>
+            </filter>
+        </defs>
+        <g transform='translate(2 3)' filter='url(#f)'><rect width='16' height='8'/></g>",
+        Affine::IDENTITY,
+    );
+    assert_alpha(&image, |x, y| {
+        if (12..14).contains(&x) && (9..12).contains(&y) {
+            255
+        } else {
+            0
+        }
+    });
+}
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_filter_graph_rotates_the_offset_with_the_group() {
+    let image = render(
+        &mut imaging_tiny_skia::TinySkiaRenderer::new(),
+        "<defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='12' height='7'>
+            <feColorMatrix type='saturate' values='1'/>
+            <feOffset dx='3'/>
+        </filter></defs>
+        <g transform='translate(18 2) rotate(90)' filter='url(#f)'>
+            <rect x='1' y='1' width='3' height='2' fill='white'/>
+        </g>",
+        Affine::IDENTITY,
+    );
+    assert_alpha(&image, |x, y| {
+        if (15..17).contains(&x) && (6..9).contains(&y) {
+            255
+        } else {
+            0
+        }
+    });
 }
 
 #[cfg(feature = "tiny_skia")]

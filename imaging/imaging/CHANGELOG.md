@@ -18,6 +18,11 @@ The latest release notes for `imaging` are for [0.0.2](#002-2026-12-01).
 
 ### Changed
 
+- `MaskMode::Luminance` now takes a `color_space`. Use
+  `MaskMode::Luminance { color_space: MaskColorSpace::Srgb }` for the previous behavior or
+  choose `MaskColorSpace::LinearSrgb` for linear-light coverage. Use
+  `MaskMode::Luminance { .. }` in matches that accept either encoding.
+
 - `Filter::Blur` now carries an `edge_mode`. Use `Filter::blur` or `Filter::blur_xy`
   for the previous transparent-edge behavior, or set `edge_mode: EdgeMode::None`
   in struct literals. Add `..` to patterns that only read the standard deviations.
