@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "diskann"
-version = "0.56.0"
+version = "0.63.0"
 authors = ["Microsoft"]
 build = false
 autolib = false
@@ -36,6 +36,11 @@ targets = [
 [features]
 default = ["tracing"]
 experimental_diversity_search = []
+pipnn = [
+    "dep:diskann-linalg",
+    "dep:rayon",
+    "diskann-utils/rayon",
+]
 testing = ["dep:dashmap"]
 tracing = ["dep:tracing"]
 
@@ -54,15 +59,19 @@ features = ["must_cast"]
 version = "6.1.0"
 optional = true
 
+[dependencies.diskann-linalg]
+version = "0.63.0"
+optional = true
+
 [dependencies.diskann-utils]
-version = "0.56.0"
+version = "0.63.0"
 default-features = false
 
 [dependencies.diskann-vector]
-version = "0.56.0"
+version = "0.63.0"
 
 [dependencies.diskann-wide]
-version = "0.56.0"
+version = "0.63.0"
 
 [dependencies.futures-util]
 version = "0.3.31"
@@ -86,6 +95,10 @@ version = "0.2.15"
 [dependencies.rand]
 version = "0.9.3"
 
+[dependencies.rayon]
+version = "1.10.0"
+optional = true
+
 [dependencies.thiserror]
 version = "2.0.12"
 
@@ -103,6 +116,11 @@ optional = true
 [dev-dependencies.dashmap]
 version = "6.1.0"
 
+[dev-dependencies.diskann-utils]
+version = "0.63.0"
+features = ["testing"]
+default-features = false
+
 [dev-dependencies.futures-util]
 version = "0.3.31"
 default-features = false
@@ -115,6 +133,9 @@ version = "0.9.3"
 
 [dev-dependencies.relative-path]
 version = "2.0.1"
+
+[dev-dependencies.rstest]
+version = "0.23.0"
 
 [dev-dependencies.serde]
 version = "1.0.228"
@@ -131,6 +152,7 @@ features = [
 ]
 
 [lints.clippy]
+allow_attributes = "warn"
 expect_used = "warn"
 panic = "warn"
 uninlined_format_args = "allow"

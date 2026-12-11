@@ -3,8 +3,8 @@
   "packages": [
     {
       "name": "diskann",
-      "version": "0.56.0",
-      "checksum": "3ead115d8a4f3917c1ae9c3db0aa4dd56251841864ef8637329969f8e5145dd3",
+      "version": "0.63.0",
+      "checksum": "e52b3d270df0e71eecb805259c27362e7b0f5b20960c8f4d93b80e6c2e93b689",
       "patch": "patches/diskann.patch"
     }
   ]

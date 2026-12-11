@@ -142,13 +142,6 @@ pub trait DataProvider: Sized + Send + Sync + 'static {
         context: &Self::Context,
         gid: &Self::ExternalId,
     ) -> Result<Self::InternalId, Self::Error>;
-
-    /// Translate an internal id to its corresponding external id.
-    fn to_external_id(
-        &self,
-        context: &Self::Context,
-        id: Self::InternalId,
-    ) -> Result<Self::ExternalId, Self::Error>;
 }
 
 ////////////
@@ -618,7 +611,7 @@ mod tests {
     /// This needs to be manually `async` so we can aply the `'static` bound. Since it's
     /// recursive, Rust struggles to properly deduce the hidden type for the opaque return
     /// type.
-    #[allow(clippy::manual_async_fn)]
+    #[expect(clippy::manual_async_fn)]
     fn test_spawning<Context>(
         context: Context,
         width: usize,
