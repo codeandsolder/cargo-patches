@@ -7,10 +7,10 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
-use tempfile::TempDir;
+use tempfile::Builder;
 
 fn commit_tree(dir: &Path, tree: &str, parent: Option<&str>, message: &str) -> Result<String> {
     let mut args = vec![
@@ -94,7 +94,17 @@ pub(super) fn qualify(root: &Path, out: Option<&Path>, full: bool) -> Result<()>
     let mut bundle_refs = Vec::new();
     let mut parents = BTreeSet::new();
     let mut executed = 0;
-    let scratch = TempDir::new()?;
+    // Keep imported workspaces in the runner's ordinary workspace filesystem.
+    // The managed Cargo runtime has a private /tmp mount, so placing Cargo
+    // project roots under /tmp collides with that runtime's mount cleanup.
+    let scratch_parent = env::var_os("RUNNER_TEMP").map(PathBuf::from).unwrap_or(
+        root.parent()
+            .context("missing checkout parent")?
+            .to_path_buf(),
+    );
+    let scratch = Builder::new()
+        .prefix("cargo-patches-")
+        .tempdir_in(scratch_parent)?;
     for (family, packages) in &recipes {
         let key = family_key(root, &global, family, packages)?;
         let branch = format!("refs/heads/generated/{family}");
