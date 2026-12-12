@@ -6,6 +6,7 @@ pub fn clipboard_for_display(display: &winit::event_loop::OwnedDisplayHandle) ->
 }
 RUST
 cargo check --locked --lib
+cargo test --locked --test tap
 if cargo tree --locked -e normal,build --prefix none --format '{p}' | rg '^(sctk-adwaita|ab_glyph|owned_ttf_parser) v'; then
     echo 'Native event translation selected an unused client decoration engine' >&2
     exit 1

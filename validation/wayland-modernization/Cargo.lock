@@ -1262,8 +1262,6 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 [[package]]
 name = "ui-events"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3e29e3e199888d594edd191c5917a2d5c1893b8bf20076c2bf4df7a40a2ee71"
 dependencies = [
  "dpi",
  "keyboard-types",
@@ -1471,6 +1469,7 @@ name = "wayland-ownership-validation"
 version = "0.1.0"
 dependencies = [
  "smithay-clipboard",
+ "ui-events",
  "ui-events-winit",
  "winit",
 ]
