@@ -12,10 +12,10 @@ index c483ebe..663f554 100644
  [workspace.lints]
  # LINEBENDER LINT SET - Cargo.toml - v7
 diff --git a/imaging/src/render.rs b/imaging/src/render.rs
-index e99fc06..a92e20e 100644
+index b920efc..c506a39 100644
 --- a/imaging/src/render.rs
 +++ b/imaging/src/render.rs
-@@ -302,6 +302,14 @@ impl ImageBufferFormat {
+@@ -313,6 +313,14 @@ impl ImageBufferFormat {
      }
  }
  
@@ -30,7 +30,7 @@ index e99fc06..a92e20e 100644
  /// Shared image-rendering error type for image renderers.
  #[derive(Debug)]
  #[non_exhaustive]
-@@ -315,14 +323,14 @@ pub enum ImageRendererError {
+@@ -326,14 +334,14 @@ pub enum ImageRendererError {
      /// GPU readback failure.
      Readback(GpuReadbackError),
      /// Backend-specific rendering error.
@@ -60,10 +60,10 @@ index fca64ee..433ebb8 100644
      })
  }
 diff --git a/imaging_skia/src/tests.rs b/imaging_skia/src/tests.rs
-index b48e3b4..c9a448d 100644
+index 903694f..ccca485 100644
 --- a/imaging_skia/src/tests.rs
 +++ b/imaging_skia/src/tests.rs
-@@ -624,6 +624,7 @@ fn gpu_render_target_texture(device: &wgpu::Device, width: u32, height: u32) ->
+@@ -766,6 +766,7 @@ fn gpu_render_target_texture(device: &wgpu::Device, width: u32, height: u32) ->
          format: wgpu::TextureFormat::Rgba8Unorm,
          usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
          view_formats: &[],
@@ -85,10 +85,10 @@ index 5652731..ce1f73f 100644
  [dev-dependencies]
  pollster.workspace = true
 diff --git a/imaging_vello/src/lib.rs b/imaging_vello/src/lib.rs
-index 77da6b7..5e6935b 100644
+index cc136ff..fa839a1 100644
 --- a/imaging_vello/src/lib.rs
 +++ b/imaging_vello/src/lib.rs
-@@ -788,6 +788,7 @@ mod tests {
+@@ -800,6 +800,7 @@ mod tests {
                  | wgpu::TextureUsages::COPY_SRC
                  | wgpu::TextureUsages::COPY_DST,
              view_formats: &[],
@@ -96,7 +96,7 @@ index 77da6b7..5e6935b 100644
          };
          let texture = device.create_texture(&descriptor);
          let write = |pixel: [u8; 4]| {
-@@ -1046,6 +1047,7 @@ mod tests {
+@@ -1058,6 +1059,7 @@ mod tests {
              format: wgpu::TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
              view_formats: &[],
@@ -104,7 +104,7 @@ index 77da6b7..5e6935b 100644
          });
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
          let native = renderer.encode_scene(&scene, 32, 32).unwrap();
-@@ -1090,6 +1092,7 @@ mod tests {
+@@ -1102,6 +1104,7 @@ mod tests {
              format: wgpu::TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
              view_formats: &[],
@@ -263,7 +263,7 @@ index e21c899..b6d678d 100644
      bytes: u64,
  }
 diff --git a/imaging_vello_hybrid/src/lib.rs b/imaging_vello_hybrid/src/lib.rs
-index a103f43..c200f66 100644
+index ca4a1cb..780ab27 100644
 --- a/imaging_vello_hybrid/src/lib.rs
 +++ b/imaging_vello_hybrid/src/lib.rs
 @@ -246,6 +246,9 @@ use crate::wgpu_support::{
@@ -276,7 +276,7 @@ index a103f43..c200f66 100644
  
  /// Errors that can occur when rendering via Vello hybrid.
  #[derive(Debug)]
-@@ -454,6 +457,7 @@ impl VelloHybridRenderer {
+@@ -459,6 +462,7 @@ impl VelloHybridRenderer {
          let mut memory = MemorySettings::default();
          // Vello clamps the ceiling to the device limit during initialization.
          memory.layers_config.max_texture_size = SizeU16::new(u16::MAX);
@@ -284,7 +284,7 @@ index a103f43..c200f66 100644
          memory
      }
  
-@@ -540,6 +544,31 @@ impl VelloHybridRenderer {
+@@ -545,6 +549,31 @@ impl VelloHybridRenderer {
          Ok(())
      }
  
@@ -316,7 +316,7 @@ index a103f43..c200f66 100644
      /// Set the tolerance used when converting shapes to paths.
      pub fn set_tolerance(&mut self, tolerance: f64) {
          self.state.tolerance = tolerance;
-@@ -569,6 +598,7 @@ impl VelloHybridRenderer {
+@@ -574,6 +603,7 @@ impl VelloHybridRenderer {
              &mut scene,
              u32::from(width),
              u32::from(height),
@@ -324,7 +324,7 @@ index a103f43..c200f66 100644
              Some(&mut contexts),
          )
          .map_err(|error| SceneRenderError { error, contexts })
-@@ -579,6 +609,7 @@ impl VelloHybridRenderer {
+@@ -584,6 +614,7 @@ impl VelloHybridRenderer {
          source: &mut S,
          width: u32,
          height: u32,
@@ -332,7 +332,7 @@ index a103f43..c200f66 100644
          error_contexts: Option<&mut Vec<ContextNote>>,
      ) -> Result<VelloHybridScene, Error> {
          source.validate().map_err(Error::InvalidSource)?;
-@@ -589,6 +620,9 @@ impl VelloHybridRenderer {
+@@ -594,6 +625,9 @@ impl VelloHybridRenderer {
          {
              let mut sink = VelloHybridSceneSink::with_renderer(&mut native, self);
              sink.set_tolerance(tolerance);
@@ -342,7 +342,7 @@ index a103f43..c200f66 100644
              if error_contexts.is_some() {
                  sink.enable_context_trace();
              }
-@@ -600,6 +634,26 @@ impl VelloHybridRenderer {
+@@ -605,6 +639,26 @@ impl VelloHybridRenderer {
          Ok(native)
      }
  
@@ -369,7 +369,7 @@ index a103f43..c200f66 100644
      /// Render a native [`VelloHybridScene`] into a caller-provided texture view.
      ///
      /// Use a view of mip level zero and pass the dimensions of the underlying texture.
-@@ -676,10 +730,7 @@ impl TextureRenderer for VelloHybridRenderer {
+@@ -681,10 +735,7 @@ impl TextureRenderer for VelloHybridRenderer {
          source: &mut dyn RenderSource,
          target: TextureViewTarget,
      ) -> Result<(), TextureRendererError> {
@@ -381,7 +381,7 @@ index a103f43..c200f66 100644
              .map_err(map_texture_renderer_error)
      }
  
-@@ -689,9 +740,6 @@ impl TextureRenderer for VelloHybridRenderer {
+@@ -694,9 +745,6 @@ impl TextureRenderer for VelloHybridRenderer {
          width: u32,
          height: u32,
      ) -> Result<wgpu::Texture, TextureRendererError> {
@@ -391,7 +391,7 @@ index a103f43..c200f66 100644
          let (target_width, target_height) = VelloHybridRendererState::checked_size(width, height)
              .map_err(map_texture_renderer_error)?;
          let texture = create_texture(
-@@ -700,8 +748,8 @@ impl TextureRenderer for VelloHybridRenderer {
+@@ -705,8 +753,8 @@ impl TextureRenderer for VelloHybridRenderer {
              u32::from(target_height),
          );
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -402,7 +402,7 @@ index a103f43..c200f66 100644
              &texture_view,
              u32::from(target_width),
              u32::from(target_height),
-@@ -1064,6 +1112,7 @@ mod tests {
+@@ -1072,6 +1120,7 @@ mod tests {
                  format,
                  usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                  view_formats: &[],
@@ -410,7 +410,7 @@ index a103f43..c200f66 100644
              });
              queue.write_texture(
                  texture.as_image_copy(),
-@@ -1170,6 +1219,7 @@ mod tests {
+@@ -1178,6 +1227,7 @@ mod tests {
                  | wgpu::TextureUsages::COPY_SRC
                  | wgpu::TextureUsages::COPY_DST,
              view_formats: &[],
@@ -418,7 +418,7 @@ index a103f43..c200f66 100644
          };
          let texture = device.create_texture(&descriptor);
          let write = |pixel: [u8; 4]| {
-@@ -1699,6 +1749,7 @@ mod tests {
+@@ -1707,6 +1757,7 @@ mod tests {
              format: TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
              view_formats: &[],
@@ -426,7 +426,7 @@ index a103f43..c200f66 100644
          });
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
          let native = renderer.encode_scene(&scene, 24, 24).unwrap();
-@@ -1746,6 +1797,7 @@ mod tests {
+@@ -1754,6 +1805,7 @@ mod tests {
              format: TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
              view_formats: &[],
@@ -434,7 +434,7 @@ index a103f43..c200f66 100644
          });
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
          let native = renderer.encode_scene(&scene, 24, 24).unwrap();
-@@ -1791,6 +1843,7 @@ mod tests {
+@@ -1799,6 +1851,7 @@ mod tests {
              format: TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
              view_formats: &[],
@@ -443,13 +443,13 @@ index a103f43..c200f66 100644
          let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
          let mut source = &scene;
 diff --git a/imaging_vello_hybrid/src/scene_sink.rs b/imaging_vello_hybrid/src/scene_sink.rs
-index 5922d28..9babc40 100644
+index b87924f..1a53ca1 100644
 --- a/imaging_vello_hybrid/src/scene_sink.rs
 +++ b/imaging_vello_hybrid/src/scene_sink.rs
 @@ -15,6 +15,7 @@ use imaging::{
  };
  use kurbo::{Affine, Shape as _};
- use peniko::{Brush, ImageBrush, Style};
+ use peniko::{Brush, ImageBrush};
 +use skrifa::{FontRef, MetadataProvider, raw::TableProvider};
  use std::sync::Arc;
  use vello_common::TextureId;
@@ -573,7 +573,7 @@ index 5922d28..9babc40 100644
 +                    core::iter::once(VelloGlyph {
 +                        id: glyph.id,
 +                        x: glyph.x,
-+                        y: glyph.y,
++                        y: glyph_run.baseline_y(glyph.y),
 +                    }),
 +                );
 +                self.scene.pop_layer();
@@ -587,14 +587,14 @@ index 5922d28..9babc40 100644
 +                .map(|glyph| VelloGlyph {
 +                    id: glyph.id,
 +                    x: glyph.x,
-+                    y: glyph.y,
++                    y: glyph_run.baseline_y(glyph.y),
 +                })
 +                .collect::<Vec<_>>();
 +            self.draw_prepared_glyphs(
 +                &glyph_run,
 +                paint,
 +                glyph_run.composite.blend,
-+                glyphs.into_iter(),
++                glyphs.iter().copied(),
 +            );
 +        }
 +    }
@@ -618,42 +618,41 @@ index 5922d28..9babc40 100644
 -            .map(|glyph| VelloGlyph {
 -                id: glyph.id,
 -                x: glyph.x,
--                y: glyph.y,
+-                y: glyph_run.baseline_y(glyph.y),
 -            })
 -            .collect::<Vec<_>>();
  
          match glyph_run.style {
-             Style::Fill(fill) => self.scene.set_fill_rule(*fill),
-@@ -396,6 +464,10 @@ impl<'a> VelloHybridSceneSink<'a> {
+             GlyphStyle::Fill => self.scene.set_fill_rule(peniko::Fill::NonZero),
+@@ -396,6 +464,9 @@ impl<'a> VelloHybridSceneSink<'a> {
                  let builder = self
                      .scene
                      .glyph_run(resources, glyph_run.font)
 +                    .atlas_cache(
-+                        self.cache_frame_glyphs
-+                            && matches!(glyph_run.style, Style::Fill(peniko::Fill::NonZero)),
++                        self.cache_frame_glyphs && matches!(glyph_run.style, GlyphStyle::Fill),
 +                    )
                      .font_size(glyph_run.font_size)
                      .font_embolden(glifo::FontEmbolden::new(kurbo::Diagonal2::new(
                          glyph_run.font_embolden.x,
-@@ -409,8 +481,8 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -409,8 +480,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                      builder
                  };
                  match glyph_run.style {
--                    Style::Fill(_) => builder.fill_glyphs(glyphs.iter().copied()),
--                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
-+                    Style::Fill(_) => builder.fill_glyphs(glyphs),
-+                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
+-                    GlyphStyle::Fill => builder.fill_glyphs(glyphs.iter().copied()),
+-                    GlyphStyle::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
++                    GlyphStyle::Fill => builder.fill_glyphs(glyphs),
++                    GlyphStyle::Stroke(_) => builder.stroke_glyphs(glyphs),
                  }
              }
              SceneSinkResources::Owned(cache) => {
-@@ -436,8 +508,8 @@ impl<'a> VelloHybridSceneSink<'a> {
+@@ -436,8 +507,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                      builder
                  };
                  match glyph_run.style {
--                    Style::Fill(_) => builder.fill_glyphs(glyphs.iter().copied()),
--                    Style::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
-+                    Style::Fill(_) => builder.fill_glyphs(glyphs),
-+                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
+-                    GlyphStyle::Fill => builder.fill_glyphs(glyphs.iter().copied()),
+-                    GlyphStyle::Stroke(_) => builder.stroke_glyphs(glyphs.iter().copied()),
++                    GlyphStyle::Fill => builder.fill_glyphs(glyphs),
++                    GlyphStyle::Stroke(_) => builder.stroke_glyphs(glyphs),
                  }
              }
          };
@@ -671,10 +670,10 @@ index 10fa4a3..47b485a 100644
  
 diff --git a/imaging_vello_hybrid/tests/glyph_atlas.rs b/imaging_vello_hybrid/tests/glyph_atlas.rs
 new file mode 100644
-index 0000000..466b4c6
+index 0000000..33a9a0d
 --- /dev/null
 +++ b/imaging_vello_hybrid/tests/glyph_atlas.rs
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,308 @@
 +// Copyright 2026 the Imaging Authors
 +// SPDX-License-Identifier: Apache-2.0 OR MIT
 +
@@ -710,10 +709,7 @@ index 0000000..466b4c6
 +            .glyphs(&font, color)
 +            .font_size(24.0)
 +            .transform(transform)
-+            .draw(
-+                &peniko::Style::Fill(peniko::Fill::NonZero),
-+                [imaging::record::Glyph { id, x: 0.0, y: 0.0 }],
-+            );
++            .fill_glyphs([imaging::record::Glyph { id, x: 0.0, y: 0.0 }]);
 +        scene
 +    };
 +    let origin = kurbo::Affine::translate((16.0, 40.0));
@@ -843,14 +839,11 @@ index 0000000..466b4c6
 +                    alpha,
 +                    ..Default::default()
 +                })
-+                .draw(
-+                    &peniko::Style::Fill(peniko::Fill::NonZero),
-+                    [imaging::record::Glyph {
-+                        id: 1,
-+                        x: 0.0,
-+                        y: 0.0,
-+                    }],
-+                );
++                .fill_glyphs([imaging::record::Glyph {
++                    id: 1,
++                    x: 0.0,
++                    y: 0.0,
++                }]);
 +            scene
 +        };
 +        let blue = peniko::Brush::Solid(Color::from_rgb8(0, 0, 255));
@@ -949,16 +942,13 @@ index 0000000..466b4c6
 +        .glyphs(&font, Color::BLACK)
 +        .font_size(32.0)
 +        .normalized_coords(&[0])
-+        .hint(false)
++        .pixel_snap(imaging::GlyphPixelSnap::None)
 +        .transform(kurbo::Affine::translate((8.0, 40.0)))
-+        .draw(
-+            &peniko::Style::Fill(peniko::Fill::NonZero),
-+            [imaging::record::Glyph {
-+                id: 1,
-+                x: 0.0,
-+                y: 0.0,
-+            }],
-+        );
++        .fill_glyphs([imaging::record::Glyph {
++            id: 1,
++            x: 0.0,
++            y: 0.0,
++        }]);
 +    ImageRenderer::render_source(&mut renderer, &mut &scene, 64, 64).unwrap();
 +    let before = renderer.glyph_atlas_stats().unwrap();
 +    let normal = renderer
