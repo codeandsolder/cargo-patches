@@ -286,6 +286,23 @@ impl<FS: Filesystem> Session<FS> {
     /// # Errors
     /// Returns any final error when the session comes to an end.
     pub fn run(self) -> io::Result<()> {
+        self.run_inner(None)
+    }
+
+    /// Run until the shutdown descriptor becomes readable or hangs up.
+    /// The caller retains the notification writer (for example a pipe's
+    /// write end). All event loops stop without waiting for the kernel's
+    /// connection to end, then the filesystem is destroyed and this
+    /// session's device descriptors and mount are released. Other mount
+    /// namespaces can retain a detached mount but cannot pin the session.
+    ///
+    /// # Errors
+    /// Returns the same session errors as `run`, or a descriptor setup error.
+    pub fn run_until(self, shutdown: OwnedFd) -> io::Result<()> {
+        self.run_inner(Some(Arc::new(shutdown)))
+    }
+
+    fn run_inner(self, shutdown: Option<Arc<OwnedFd>>) -> io::Result<()> {
         let Session {
             filesystem,
             ch,
@@ -331,6 +348,11 @@ impl<FS: Filesystem> Session<FS> {
             }
         }
         channels.push(ch);
+        if shutdown.is_some() {
+            for channel in &channels {
+                channel.set_nonblocking()?;
+            }
+        }
 
         let mut threads = Vec::with_capacity(n_threads);
         let session_id = CURRENT_SESSION.get();
@@ -346,6 +368,7 @@ impl<FS: Filesystem> Session<FS> {
                 negotiated,
                 kernel_capabilities,
                 kernel_abi: proto_version,
+                shutdown: shutdown.clone(),
             };
             threads.push(thread::Builder::new().name(thread_name).spawn(move || {
                 CURRENT_SESSION.set(session_id);
@@ -582,6 +605,7 @@ pub(crate) struct SessionEventLoop<FS: Filesystem> {
     pub(crate) negotiated: InitFlags,
     pub(crate) kernel_capabilities: InitFlags,
     pub(crate) kernel_abi: Option<Version>,
+    shutdown: Option<Arc<OwnedFd>>,
 }
 
 impl<FS: Filesystem> SessionEventLoop<FS> {
@@ -593,8 +617,14 @@ impl<FS: Filesystem> SessionEventLoop<FS> {
         loop {
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
-            match self.ch.receive_retrying(buf) {
-                Ok(size) => {
+            let received = if let Some(shutdown) = &self.shutdown {
+                self.ch.receive_until(buf, shutdown.as_fd())
+            } else {
+                self.ch.receive_retrying(buf).map(Some)
+            };
+            match received {
+                Ok(None) => return Ok(()),
+                Ok(Some(size)) => {
                     match RequestWithSender::new(self.ch.sender(), &buf[..size], self.negotiated) {
                         // Dispatch request
                         Some(req) => {

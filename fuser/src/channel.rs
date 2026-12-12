@@ -47,6 +47,48 @@ impl Channel {
         }
     }
 
+    /// Cancellable readers must not block after another reader consumes a
+    /// readiness event. The FUSE file description is shared by channel clones.
+    pub(crate) fn set_nonblocking(&self) -> nix::Result<()> {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let flags = OFlag::from_bits_retain(fcntl(&self.0, FcntlArg::F_GETFL)?);
+        fcntl(&self.0, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+        Ok(())
+    }
+
+    /// Wait for either a request or a level-triggered shutdown notification.
+    /// Never consume the notification: all readers must observe it.
+    pub(crate) fn receive_until(
+        &self,
+        buffer: &mut [u8],
+        shutdown: BorrowedFd<'_>,
+    ) -> nix::Result<Option<usize>> {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        loop {
+            let mut fds = [
+                PollFd::new(shutdown, PollFlags::POLLIN),
+                PollFd::new(self.as_fd(), PollFlags::POLLIN),
+            ];
+            match poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error),
+            }
+            let stopped = fds[0].revents().ok_or(Errno::EIO)?;
+            if stopped.contains(PollFlags::POLLNVAL) {
+                return Err(Errno::EBADF);
+            }
+            if !stopped.is_empty() {
+                return Ok(None);
+            }
+            match self.receive(buffer) {
+                Ok(size) => return Ok(Some(size)),
+                Err(Errno::ENOENT | Errno::EINTR | Errno::EAGAIN) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     /// Returns the FUSE device of this channel.
     pub(crate) fn device(&self) -> Arc<DevFuse> {
         self.0.clone()
