@@ -1,0 +1,303 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -624,15 +624,6 @@
+     pd: Coord<f64>,
+     permanent: f64,
+ ) -> f64 {
+-    let mut temp8 = [0f64; 8];
+-    let mut temp16a = [0f64; 16];
+-    let mut temp16b = [0f64; 16];
+-    let mut temp16c = [0f64; 16];
+-    let mut temp32a = [0f64; 32];
+-    let mut temp32b = [0f64; 32];
+-    let mut temp48 = [0f64; 48];
+-    let mut temp64 = [0f64; 64];
+-
+     let adx = pa.x - pd.x;
+     let bdx = pb.x - pd.x;
+     let cdx = pc.x - pd.x;
+@@ -690,10 +681,12 @@
+ 
+     let mut abdet = [0f64; 64];
+     let ablen = fast_expansion_sum_zeroelim(&adet[..alen], &bdet[..blen], &mut abdet);
+-    let mut fin1 = [0f64; 1152];
+-    let mut finlength = fast_expansion_sum_zeroelim(&abdet[..ablen], &cdet[..clen], &mut fin1);
+-
+-    let mut det = estimate(&fin1[..finlength]);
++    // The first expansion contains at most 64 + 32 components. Most
++    // adaptive calls finish here or after checking exact subtraction tails.
++    let mut initial = [0f64; 96];
++    let mut finlength = fast_expansion_sum_zeroelim(&abdet[..ablen], &cdet[..clen], &mut initial);
++
++    let mut det = estimate(&initial[..finlength]);
+     let errbound = ICCERRBOUND_B * permanent;
+     if det >= errbound || -det >= errbound {
+         return det;
+@@ -730,7 +723,22 @@
+         return det;
+     }
+ 
+-    let mut fin2 = [0f64; 1152];
++    // Only the final tail-correction phase requires the full expansion.
++    // Swap borrowed buffers rather than copying two 1152-element arrays.
++    let mut fin_a = [0f64; 1152];
++    let mut fin_b = [0f64; 1152];
++    fin_a[..finlength].copy_from_slice(&initial[..finlength]);
++    let mut fin1 = &mut fin_a[..];
++    let mut fin2 = &mut fin_b[..];
++
++    let mut temp8 = [0f64; 8];
++    let mut temp16a = [0f64; 16];
++    let mut temp16b = [0f64; 16];
++    let mut temp16c = [0f64; 16];
++    let mut temp32a = [0f64; 32];
++    let mut temp32b = [0f64; 32];
++    let mut temp48 = [0f64; 48];
++    let mut temp64 = [0f64; 64];
+ 
+     let aa = if bdxtail != 0.0 || bdytail != 0.0 || cdxtail != 0.0 || cdytail != 0.0 {
+         let (adxadx1, adxadx0) = square(adx);
+@@ -789,7 +797,7 @@
+             &mut temp48,
+         );
+         finlength =
+-            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+         ::core::mem::swap(&mut fin1, &mut fin2)
+     }
+ 
+@@ -819,7 +827,7 @@
+             &mut temp48,
+         );
+         finlength =
+-            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+         ::core::mem::swap(&mut fin1, &mut fin2)
+     }
+ 
+@@ -848,7 +856,7 @@
+             &mut temp48,
+         );
+         finlength =
+-            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+         ::core::mem::swap(&mut fin1, &mut fin2)
+     }
+ 
+@@ -878,7 +886,7 @@
+         );
+ 
+         finlength =
+-            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+         ::core::mem::swap(&mut fin1, &mut fin2)
+     }
+ 
+@@ -907,7 +915,7 @@
+             &mut temp48,
+         );
+         finlength =
+-            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+         ::core::mem::swap(&mut fin1, &mut fin2);
+     }
+ 
+@@ -936,7 +944,7 @@
+             &mut temp48,
+         );
+         finlength =
+-            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++            fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+         ::core::mem::swap(&mut fin1, &mut fin2);
+     }
+ 
+@@ -981,7 +989,7 @@
+                 &mut temp48,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+ 
+             if bdytail != 0.0 {
+@@ -991,7 +999,7 @@
+                 finlength = fast_expansion_sum_zeroelim(
+                     &fin1[..finlength],
+                     &temp16a[..temp16alen],
+-                    &mut fin2,
++                    fin2,
+                 );
+                 ::core::mem::swap(&mut fin1, &mut fin2);
+             }
+@@ -1002,7 +1010,7 @@
+                 finlength = fast_expansion_sum_zeroelim(
+                     &fin1[..finlength],
+                     &temp16a[..temp16alen],
+-                    &mut fin2,
++                    fin2,
+                 );
+                 ::core::mem::swap(&mut fin1, &mut fin2);
+             }
+@@ -1025,7 +1033,7 @@
+                 &mut temp64,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+         }
+ 
+@@ -1041,7 +1049,7 @@
+                 &mut temp48,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+ 
+             let temp32alen = scale_expansion_zeroelim(&aytbct[..aytbctlen], adytail, &mut temp32a);
+@@ -1062,7 +1070,7 @@
+                 &mut temp64,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+         }
+     }
+@@ -1110,7 +1118,7 @@
+                 &mut temp48,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+ 
+             if cdytail != 0.0 {
+@@ -1120,7 +1128,7 @@
+                 finlength = fast_expansion_sum_zeroelim(
+                     &fin1[..finlength],
+                     &temp16a[..temp16alen],
+-                    &mut fin2,
++                    fin2,
+                 );
+                 ::core::mem::swap(&mut fin1, &mut fin2);
+             }
+@@ -1131,7 +1139,7 @@
+                 finlength = fast_expansion_sum_zeroelim(
+                     &fin1[..finlength],
+                     &temp16a[..temp16alen],
+-                    &mut fin2,
++                    fin2,
+                 );
+                 ::core::mem::swap(&mut fin1, &mut fin2);
+             }
+@@ -1154,7 +1162,7 @@
+                 &mut temp64,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+         }
+         if bdytail != 0.0 {
+@@ -1169,7 +1177,7 @@
+                 &mut temp48,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+ 
+             let temp32alen = scale_expansion_zeroelim(&bytcat[..bytcatlen], bdytail, &mut temp32a);
+@@ -1190,7 +1198,7 @@
+                 &mut temp64,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+         }
+     }
+@@ -1238,7 +1246,7 @@
+                 &mut temp48,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+ 
+             if adytail != 0.0 {
+@@ -1248,7 +1256,7 @@
+                 finlength = fast_expansion_sum_zeroelim(
+                     &fin1[..finlength],
+                     &temp16a[..temp16alen],
+-                    &mut fin2,
++                    fin2,
+                 );
+                 ::core::mem::swap(&mut fin1, &mut fin2);
+             }
+@@ -1259,7 +1267,7 @@
+                 finlength = fast_expansion_sum_zeroelim(
+                     &fin1[..finlength],
+                     &temp16a[..temp16alen],
+-                    &mut fin2,
++                    fin2,
+                 );
+                 ::core::mem::swap(&mut fin1, &mut fin2);
+             }
+@@ -1282,7 +1290,7 @@
+                 &mut temp64,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+         }
+         if cdytail != 0.0 {
+@@ -1297,7 +1305,7 @@
+                 &mut temp48,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp48[..temp48len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+ 
+             let temp32alen = scale_expansion_zeroelim(&cytabt[..cytabtlen], cdytail, &mut temp32a);
+@@ -1318,7 +1326,7 @@
+                 &mut temp64,
+             );
+             finlength =
+-                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], &mut fin2);
++                fast_expansion_sum_zeroelim(&fin1[..finlength], &temp64[..temp64len], fin2);
+             ::core::mem::swap(&mut fin1, &mut fin2);
+         }
+     }
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -411,3 +411,25 @@
+     // the result predicates.c gives
+     assert!(incircle(pa, pb, pc, pd) == 7.226864249343135e-30);
+ }
++
++// A point infinitesimally inside/outside a square's circumcircle. For
++// large exponent differences the rounded translated coordinates lose the
++// perturbation, so the exact subtraction-tail phase must recover its sign.
++#[test]
++fn incircle_preserves_tiny_perturbations_of_large_cocircular_grid() {
++    for exponent in [30, 50, 100, 150, 200] {
++        let side = f64::from_bits(((1023 + exponent) as u64) << 52);
++        let tiny = f64::from_bits(((1023 - exponent) as u64) << 52);
++        let a = Coord { x: 0.0, y: 0.0 };
++        let b = Coord { x: side, y: 0.0 };
++        let c = Coord { x: side, y: side };
++        let inside = Coord { x: tiny, y: side };
++        let outside = Coord { x: -tiny, y: side };
++        let on = Coord { x: 0.0, y: side };
++        assert!(incircle(a, b, c, inside) > 0.0);
++        assert!(incircle(a, b, c, outside) < 0.0);
++        assert_eq!(incircle(a, b, c, on), 0.0);
++        assert!(incircle(c, b, a, inside) < 0.0);
++        assert!(incircle(c, b, a, outside) > 0.0);
++    }
++}

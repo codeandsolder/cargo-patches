@@ -361,5 +361,12 @@
       "version": "0.7.1",
       "patch": "patches/cadmpeg-container.patch"
     }
+  ],
+  "robust-exact-predicates": [
+    {
+      "name": "robust",
+      "version": "1.2.0",
+      "patch": "patches/robust.patch"
+    }
   ]
 }
