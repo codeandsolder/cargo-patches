@@ -12,10 +12,10 @@ index c483ebe..663f554 100644
  [workspace.lints]
  # LINEBENDER LINT SET - Cargo.toml - v7
 diff --git a/imaging/src/render.rs b/imaging/src/render.rs
-index c89b01c..abca763 100644
+index 6ea39e4..82455a9 100644
 --- a/imaging/src/render.rs
 +++ b/imaging/src/render.rs
-@@ -317,6 +317,14 @@ impl ImageBufferFormat {
+@@ -354,6 +354,14 @@ impl ImageBufferFormat {
      }
  }
  
@@ -30,7 +30,7 @@ index c89b01c..abca763 100644
  /// Shared image-rendering error type for image renderers.
  #[derive(Debug)]
  #[non_exhaustive]
-@@ -330,14 +338,14 @@ pub enum ImageRendererError {
+@@ -367,14 +375,14 @@ pub enum ImageRendererError {
      /// GPU readback failure.
      Readback(GpuReadbackError),
      /// Backend-specific rendering error.
@@ -157,15 +157,19 @@ index f15b3e7..7adb8c5 100644
  vello_gpu = { features = ["all_shader_features", "text", "wgpu"], workspace = true }
  wgpu = { features = [
 diff --git a/imaging_vello_hybrid/src/image_registry.rs b/imaging_vello_hybrid/src/image_registry.rs
-index e21c899..b6d678d 100644
+index 36c134f..4326962 100644
 --- a/imaging_vello_hybrid/src/image_registry.rs
 +++ b/imaging_vello_hybrid/src/image_registry.rs
-@@ -87,10 +87,15 @@ pub(crate) struct HybridImageUploadSession<'a> {
+@@ -88,10 +88,19 @@ pub(crate) struct HybridImageUploadSession<'a> {
  impl HybridImageUploadSession<'_> {
      pub(crate) fn resolve_image(&mut self, data: &ImageData) -> Result<Arc<ImageTexture>, Error> {
-         let key = ImageKey::derive(data);
+         let key = ImageDataKey::from(data);
 -        if let Some((image, _, _)) = self.pending.iter().find(|(image, _, _)| image.key == key) {
-+        if let Some((image, _, _)) = self.pending.iter().find(|(image, _, _)| image.key == Some(key)) {
++        if let Some((image, _, _)) = self
++            .pending
++            .iter()
++            .find(|(image, _, _)| image.key == Some(key))
++        {
              return Ok(Arc::clone(&image.texture));
          }
 -        if let Some(index) = self.registry.live.iter().position(|image| image.key == key) {
@@ -178,7 +182,7 @@ index e21c899..b6d678d 100644
              let image = self.registry.live.remove(index).unwrap();
              let texture = Arc::clone(&image.texture);
              self.registry.live.push_back(image);
-@@ -115,11 +120,42 @@ impl HybridImageUploadSession<'_> {
+@@ -116,11 +125,42 @@ impl HybridImageUploadSession<'_> {
          let ImageSource::Pixmap(pixmap) = ImageSource::from_peniko_image_data(data) else {
              unreachable!("peniko image conversion always produces a pixmap");
          };
@@ -205,7 +209,7 @@ index e21c899..b6d678d 100644
 +    fn queue_pixmap(
 +        &mut self,
 +        pixmap: Arc<Pixmap>,
-+        key: Option<ImageKey>,
++        key: Option<ImageDataKey>,
 +    ) -> Result<Arc<ImageTexture>, Error> {
 +        let width = u32::from(pixmap.width());
 +        let height = u32::from(pixmap.height());
@@ -224,7 +228,7 @@ index e21c899..b6d678d 100644
                  depth_or_array_layers: 1,
              },
              mip_level_count: 1,
-@@ -128,6 +164,7 @@ impl HybridImageUploadSession<'_> {
+@@ -129,6 +169,7 @@ impl HybridImageUploadSession<'_> {
              format: wgpu::TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
              view_formats: &[],
@@ -232,7 +236,7 @@ index e21c899..b6d678d 100644
          });
          let image = Arc::new(ImageTexture {
              binding: ImageTextureBinding::View(
-@@ -139,7 +176,7 @@ impl HybridImageUploadSession<'_> {
+@@ -140,7 +181,7 @@ impl HybridImageUploadSession<'_> {
              RegisteredImage {
                  key,
                  texture: Arc::clone(&image),
@@ -241,7 +245,7 @@ index e21c899..b6d678d 100644
              },
              pixmap,
              texture,
-@@ -163,8 +200,10 @@ impl HybridImageUploadSession<'_> {
+@@ -164,8 +205,10 @@ impl HybridImageUploadSession<'_> {
                  },
                  texture.size(),
              );
@@ -254,12 +258,12 @@ index e21c899..b6d678d 100644
          }
          self.queue.submit([]);
      }
-@@ -172,7 +211,7 @@ impl HybridImageUploadSession<'_> {
+@@ -173,7 +216,7 @@ impl HybridImageUploadSession<'_> {
  
  #[derive(Debug)]
  struct RegisteredImage {
--    key: ImageKey,
-+    key: Option<ImageKey>,
+-    key: ImageDataKey,
++    key: Option<ImageDataKey>,
      texture: Arc<ImageTexture>,
      bytes: u64,
  }
