@@ -1,0 +1,106 @@
+{
+  "format": 1,
+  "source": "50571180343032d5d1c019e15c161d72c681aef4",
+  "families": {
+    "atomic-write-file-nix": {
+      "key": "76328e27ea0e71ecfd0820cfa3c3a8fb50d40c8483a4d9bf0c7f235fc3703eb0",
+      "commit": "16fe1e7a283c1461ca597e2cc336573815ee6e5c"
+    },
+    "axum-websocket": {
+      "key": "2d3cd471b2a1a9b9c6a54892edd8bdce3f2071f4e1c46f705eba76d299c854c0",
+      "commit": "431662f5e38c95ac118f9895a0e8f48f3245de8e"
+    },
+    "brush-parser": {
+      "key": "950802f14fa17f6d10af5b9a61d03c90d83278feae7115bd241b1a7daa061f2b",
+      "commit": "03503d6ea774582b8176d0596ad5693dda1e0dfa"
+    },
+    "cadmpeg-compression": {
+      "key": "6c62c11baaa76bf9fb4aba1ba919da92467633b30ae508036bc8b68f4ffea597",
+      "commit": "b9ec5453c8c68c4219ccd10d4bc2bb9615447515"
+    },
+    "cgmath-soundness": {
+      "key": "2d6685491dda7730dc644faded8b6c7d2ddd78c1f832a99b19bd2b75c409a18b",
+      "commit": "79d045dfcb99841337a977de06582d75fd872176"
+    },
+    "compression-backend": {
+      "key": "4fb096b6f8507f9890b647eb9b9fb3e8fbbe3f9d064feeff6b9bce9bfeb4a0d5",
+      "commit": "5217aa6ccde4075cc084a6fc7d314e9b0b71cf38"
+    },
+    "cow-utils": {
+      "key": "ed9adb3c01587d275b27bf8b33343324f317acecfd7a4b9aa916fe8d324daad7",
+      "commit": "0a1fa9285742f1c26f97c66ea837d0d1ed2aa14d"
+    },
+    "diskann": {
+      "key": "a69a042793be815d6752eb5d7366a15d50d35bc355893eafbdf6fd866eba2720",
+      "commit": "7f50fe384745f7774426be2c85aba863d338fea9"
+    },
+    "fuser-nix": {
+      "key": "150caa91dd88d9196abb1d4479f7e0a6b442063a551120f22a650a52cf6a5d27",
+      "commit": "3d926798193136bc111ddcaab7defd830cb0fde6"
+    },
+    "hashbrown-017": {
+      "key": "1b496f95ac8e566c8d7217e26c9dd316d36136b9ea7f39a8c6de1a23d6bd75af",
+      "commit": "5a18b1013e36960abfa187106ce72d0df49cd082"
+    },
+    "imaging-glyph-atlas": {
+      "key": "e4c2f891b82e73d9275ccedd5ba1c061bca1acec52a731bad03bde1de6ec7cb2",
+      "commit": "972f9ab5b9656d9c471b2d574b9135e17a56e210"
+    },
+    "ipmi-transports": {
+      "key": "e5ff8e72c3f491a843d600da3c1a401cff6a289759a44125886956926a04656d",
+      "commit": "efdce53497c51965d3666bf63e7c277cf1a4b038"
+    },
+    "js-redox-deps": {
+      "key": "e6611f6fd5dea87eb7f62eab0e170df5e968cbbd676656e6f20b30bbc3298125",
+      "commit": "dcd51541b5786afc82c4a78bd2f563a47ded9900"
+    },
+    "ksp-image-codecs": {
+      "key": "606a2e8336c610e98d3cf84a23a289f4cb582c431da1b2a166732441402e951c",
+      "commit": "0702d105a2d9fc579f6945d71c77117ff021669f"
+    },
+    "ksp-math": {
+      "key": "074c0dc13499e375da633ce387c43a029202d4ae5a6ed139d93c418cd5c168ae",
+      "commit": "aea660b9e24787fd81bcd8587c6bbc709a7900f7"
+    },
+    "oar-image-features": {
+      "key": "c96ea1016245628077a7ed5ceb2a7bb8aa638fc5de0e74bea8c65dc55d115ca8",
+      "commit": "2581a1c057eb207b8e451101d994f0ebd8d4df11"
+    },
+    "openssl-macros": {
+      "key": "da1c1e7d951e5eb9016a0a6842c1ae4f0cff3fa5d4f75c44100b232db97bf18b",
+      "commit": "73c1c71d526dc5dd11521982285329d37054ede9"
+    },
+    "otlp-wire": {
+      "key": "997b24a15b924158d8ebe2619a06bbc877deb99787e767ef84adb3a443e889dd",
+      "commit": "f16ae8f10b4a6176b15f27b80a99de4839d22d39"
+    },
+    "prometheus-text": {
+      "key": "1b58510fbf319589b66038c60c2bb4343b35dc7de6fa46e4d14436036ad7ec7a",
+      "commit": "4608bed6d08e4d89a72d376cb314857f64533de9"
+    },
+    "quiche-maintenance": {
+      "key": "5a181abf1a29294b8eb3fe4dc7229ed390f88f3d1008c7baaf3ed0b6a3c23c18",
+      "commit": "90d2afeb6259df9e73a1294baf35de11b95b4dc4"
+    },
+    "tracing-attributes": {
+      "key": "9ca3e5277350d7d134f46f256c44f2ee51b8a21f7700d9a93095fe8594f1fcab",
+      "commit": "1a05698f27f4c85d5ce8a4851fd3733b3135e09a"
+    },
+    "vtkio-xml-security": {
+      "key": "da28ba8b95f1319e18e1fb0f63670668ed4cd90174b264310c7c93ec94887bb5",
+      "commit": "2e59b5974058a8487251ff7b96791fe8beb349b4"
+    },
+    "wayland-modernization": {
+      "key": "e5243aad1f8cf6c7b51bee6a820a7344fc5322323ccc038283732c01f13ed481",
+      "commit": "c4453fbfdd08e6c747013e1af88a6cb1de8cdcbe"
+    },
+    "worker-time": {
+      "key": "8cf73643ad811d0748d48430a3c5f46d8d0c2b5d8ad8b60c07d0db676aea76f7",
+      "commit": "013043a6823c66a0f4e4c72059750d1543a7d4e3"
+    },
+    "wreq-transport": {
+      "key": "4fe21a9d7dfcf4dfce9959620081ca02ea9bfb93ca54c5a498af85ff20ff866b",
+      "commit": "a45238639ad1b00f1d0fa49b85935d6f1b6883eb"
+    }
+  }
+}
