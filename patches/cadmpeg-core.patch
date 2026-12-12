@@ -1,0 +1,69 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 75d2dc0..b38cf38 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -44,6 +44,8 @@ version = "=0.7.1"
+ 
+ [dependencies.flate2]
+ version = "1"
++default-features = false
++features = ["zlib-rs", "runtime_detection"]
+ 
+ [dependencies.memchr]
+ version = "2"
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+index 8dbe7b7..371d1c6 100644
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -20,7 +20,7 @@ schema = ["dep:schemars"]
+ 
+ [dependencies]
+ cadmpeg-derive.workspace = true
+-flate2.workspace = true
++flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+ # Pure-Rust Zstandard, so the crate builds with no C toolchain; see `src/decode/zstd.rs` for what
+ # `ruzstd` leaves unchecked that libzstd checks, and this crate therefore checks itself.
+ ruzstd.workspace = true
+diff --git a/fixtures/dialect-id-conformance.toml b/fixtures/dialect-id-conformance.toml
+new file mode 100644
+index 0000000..86ce8bf
+--- /dev/null
++++ b/fixtures/dialect-id-conformance.toml
+@@ -0,0 +1,24 @@
++# SPDX-License-Identifier: Apache-2.0
++# Shared examples for the Rust DialectId validator and the registry checker.
++
++valid = [
++  "demo:one",
++  "demo2:part9",
++  "iges:5.3-fixed-ascii",
++  "f3d:manifest-3-2-0-0",
++  "rhino:archive-80",
++]
++
++invalid = [
++  "",
++  "demo",
++  ":one",
++  "demo:",
++  "demo:one:two",
++  "Demo:one",
++  "demo:One",
++  "demo:one_two",
++  "demo-name:one",
++  "demo:-one",
++  "demo:one-",
++]
+diff --git a/src/dialect.rs b/src/dialect.rs
+index c88f2ad..2b31183 100644
+--- a/src/dialect.rs
++++ b/src/dialect.rs
+@@ -759,7 +759,7 @@ mod tests {
+     #[test]
+     fn dialect_id_matches_the_shared_conformance_corpus() {
+         let cases: DialectIdConformance =
+-            toml::from_str(include_str!("../../../docs/dialect-id-conformance.toml")).unwrap();
++            toml::from_str(include_str!("../fixtures/dialect-id-conformance.toml")).unwrap();
+         for id in cases.valid {
+             let admitted =
+                 DialectId::parse(id.clone()).unwrap_or_else(|_| panic!("valid dialect id {id:?}"));
