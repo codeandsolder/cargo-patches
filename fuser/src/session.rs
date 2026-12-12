@@ -569,6 +569,21 @@ impl<FS: Filesystem> Session<FS> {
         }
     }
 
+    /// Transfer responsibility for unmounting to the returned handle.
+    ///
+    /// The session can finish its event loops without unmounting the
+    /// filesystem. The owner must explicitly unmount or drop the handle;
+    /// this permits coordinating helper process creation with other
+    /// process-local resource ownership, including on event-loop failure.
+    pub fn take_unmounter(&mut self) -> SessionUnmounter {
+        SessionUnmounter {
+            mount: std::mem::replace(
+                &mut self.mount.mount,
+                Arc::new(Mutex::new(None)),
+            ),
+        }
+    }
+
     /// Returns an object that can be used to send notifications to the kernel
     pub fn notifier(&self) -> Notifier {
         Notifier::new(
