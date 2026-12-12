@@ -24,7 +24,7 @@ index c2cc869..af8af80 100644
  [target.'cfg(target_arch = "wasm32")'.dependencies]
  web-time.workspace = true
 diff --git a/src/lib.rs b/src/lib.rs
-index 560060e..d2ab326 100644
+index 560060e..338bae2 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -23,7 +23,7 @@ pub mod keyboard;
@@ -42,9 +42,9 @@ index 560060e..d2ab326 100644
      pointer::{
 -        PointerButtonEvent, PointerEvent, PointerGesture, PointerGestureEvent, PointerId,
 -        PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
-+        PersistentDeviceId, PointerButtonEvent, PointerEvent, PointerGesture, PointerGestureEvent,
-+        PointerId, PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
-+        TapCounter,
++        PersistentDeviceId, PointerButton, PointerButtonEvent, PointerButtons, PointerEvent,
++        PointerGesture, PointerGestureEvent, PointerId, PointerInfo, PointerScrollEvent,
++        PointerState, PointerType, PointerUpdate, TapCounter,
      },
  };
  use winit::{
@@ -108,7 +108,7 @@ index 560060e..d2ab326 100644
      /// Process a [`WindowEvent`].
      pub fn reduce(
          &mut self,
-@@ -101,7 +143,16 @@ impl WindowEventReducer {
+@@ -101,7 +143,17 @@ impl WindowEventReducer {
          self.primary_state.time = time;
          self.primary_state.scale_factor = scale_factor;
  
@@ -119,6 +119,7 @@ index 560060e..d2ab326 100644
 +                self.touches.clear();
 +                self.primary_state.buttons = Default::default();
 +                self.primary_state.count = 0;
++                self.primary_state.pressure = 0.0;
 +                self.modifiers = ModifiersState::empty();
 +                self.primary_state.modifiers = Default::default();
 +                None
@@ -126,7 +127,7 @@ index 560060e..d2ab326 100644
              WindowEvent::ModifiersChanged(m) => {
                  self.modifiers = m.state();
                  self.primary_state.modifiers = keyboard::from_winit_modifier_state(self.modifiers);
-@@ -119,14 +170,13 @@ impl WindowEventReducer {
+@@ -119,53 +171,37 @@ impl WindowEventReducer {
              WindowEvent::CursorMoved { position, .. } => {
                  self.primary_state.position = *position;
  
@@ -140,45 +141,69 @@ index 560060e..d2ab326 100644
                          coalesced: vec![],
                          predicted: vec![],
 -                    }),
-+                    },
-                 )))
-             }
-             WindowEvent::MouseInput {
-@@ -139,13 +189,12 @@ impl WindowEventReducer {
-                     self.primary_state.buttons.insert(button);
-                 }
- 
+-                )))
+-            }
+-            WindowEvent::MouseInput {
+-                state: ElementState::Pressed,
+-                button,
+-                ..
+-            } => {
+-                let button = pointer::try_from_winit_button(*button);
+-                if let Some(button) = button {
+-                    self.primary_state.buttons.insert(button);
+-                }
+-
 -                Some(WindowEventTranslation::Pointer(self.counter.attach_count(
 -                    scale_factor,
 -                    PointerEvent::Down(PointerButtonEvent {
-+                Some(WindowEventTranslation::Pointer(PointerEvent::Down(
-+                    PointerButtonEvent {
-                         pointer: PRIMARY_MOUSE,
-                         button,
-                         state: self.primary_state.clone(),
+-                        pointer: PRIMARY_MOUSE,
+-                        button,
+-                        state: self.primary_state.clone(),
 -                    }),
 +                    },
                  )))
              }
-             WindowEvent::MouseInput {
-@@ -158,13 +207,12 @@ impl WindowEventReducer {
-                     self.primary_state.buttons.remove(button);
+-            WindowEvent::MouseInput {
+-                state: ElementState::Released,
+-                button,
+-                ..
+-            } => {
++            WindowEvent::MouseInput { state, button, .. } => {
+                 let button = pointer::try_from_winit_button(*button);
+                 if let Some(button) = button {
+-                    self.primary_state.buttons.remove(button);
++                    match state {
++                        ElementState::Pressed => self.primary_state.buttons.insert(button),
++                        ElementState::Released => self.primary_state.buttons.remove(button),
++                    }
                  }
- 
+-
 -                Some(WindowEventTranslation::Pointer(self.counter.attach_count(
 -                    scale_factor,
 -                    PointerEvent::Up(PointerButtonEvent {
-+                Some(WindowEventTranslation::Pointer(PointerEvent::Up(
-+                    PointerButtonEvent {
-                         pointer: PRIMARY_MOUSE,
-                         button,
-                         state: self.primary_state.clone(),
+-                        pointer: PRIMARY_MOUSE,
+-                        button,
+-                        state: self.primary_state.clone(),
 -                    }),
-+                    },
-                 )))
+-                )))
++                self.primary_state.pressure = if self.primary_state.buttons.is_empty() {
++                    0.0
++                } else {
++                    0.5
++                };
++                let edge = PointerButtonEvent {
++                    pointer: PRIMARY_MOUSE,
++                    button,
++                    state: self.primary_state.clone(),
++                };
++                Some(WindowEventTranslation::Pointer(match state {
++                    ElementState::Pressed => PointerEvent::Down(edge),
++                    ElementState::Released => PointerEvent::Up(edge),
++                }))
              }
              WindowEvent::MouseWheel { delta, .. } => Some(WindowEventTranslation::Pointer(
-@@ -197,22 +245,25 @@ impl WindowEventReducer {
+                 PointerEvent::Scroll(PointerScrollEvent {
+@@ -197,61 +233,73 @@ impl WindowEventReducer {
                  )))
              }
              WindowEvent::Touch(Touch {
@@ -204,13 +229,33 @@ index 560060e..d2ab326 100644
 +                    Cancelled | Ended => self.touches.remove(&key)?,
 +                };
 +
++                let active = matches!(phase, Started | Moved);
                  let state = PointerState {
                      time,
 +                    scale_factor,
                      position: *location,
                      modifiers: self.primary_state.modifiers,
-                     pressure: if matches!(phase, Ended | Cancelled) {
-@@ -227,31 +278,34 @@ impl WindowEventReducer {
+-                    pressure: if matches!(phase, Ended | Cancelled) {
+-                        0.0
++                    buttons: if active {
++                        PointerButton::Primary.into()
+                     } else {
+-                        match force {
+-                            Some(Force::Calibrated { force, .. }) => (force * 0.5) as f32,
+-                            Some(Force::Normalized(q)) => *q as f32,
+-                            _ => 0.5,
+-                        }
++                        PointerButtons::new()
++                    },
++                    pressure: if active {
++                        force
++                            .as_ref()
++                            .map(Force::normalized)
++                            .filter(|value| value.is_finite())
++                            .map_or(0.5, |value| value.clamp(0.0, 1.0) as f32)
++                    } else {
++                        0.0
+                     },
                      ..Default::default()
                  };
  
@@ -239,7 +284,7 @@ index 560060e..d2ab326 100644
 +                Some(WindowEventTranslation::Pointer(match phase {
 +                    Started => PointerEvent::Down(PointerButtonEvent {
 +                        pointer,
-+                        button: None,
++                        button: Some(PointerButton::Primary),
 +                        state,
 +                    }),
 +                    Moved => PointerEvent::Move(PointerUpdate {
@@ -251,7 +296,7 @@ index 560060e..d2ab326 100644
 +                    Cancelled => PointerEvent::Cancel(pointer),
 +                    Ended => PointerEvent::Up(PointerButtonEvent {
 +                        pointer,
-+                        button: None,
++                        button: Some(PointerButton::Primary),
 +                        state,
 +                    }),
 +                }))
@@ -268,7 +313,7 @@ index 560060e..d2ab326 100644
      }
  }
  
-@@ -264,168 +318,6 @@ pub enum WindowEventTranslation {
+@@ -264,168 +312,6 @@ pub enum WindowEventTranslation {
      Pointer(PointerEvent),
  }
  
