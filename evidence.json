@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "source": "1156612cbf7db8b0de1ecdbff9119d6b87eadf5f",
+  "source": "6bf94d93e3100b104b1eeb882e7dc4ecbe750ea0",
   "families": {
     "atomic-write-file-nix": {
       "key": "76328e27ea0e71ecfd0820cfa3c3a8fb50d40c8483a4d9bf0c7f235fc3703eb0",
@@ -81,6 +81,10 @@
     "quiche-maintenance": {
       "key": "5a181abf1a29294b8eb3fe4dc7229ed390f88f3d1008c7baaf3ed0b6a3c23c18",
       "commit": "90d2afeb6259df9e73a1294baf35de11b95b4dc4"
+    },
+    "robust-exact-predicates": {
+      "key": "ff00d4fa1d1c45aad3d8583f6f3c4e86d1cf4f84e6f580664a6e95a9304b92df",
+      "commit": "4443868bce8e743c8cf8b7233996871810327125"
     },
     "tracing-attributes": {
       "key": "9ca3e5277350d7d134f46f256c44f2ee51b8a21f7700d9a93095fe8594f1fcab",
