@@ -3,7 +3,7 @@ use ui_events::pointer::{
     PointerState, PointerType, PointerUpdate, TapCounter,
 };
 use ui_events_winit::{WindowEventReducer, WindowEventTranslation};
-use winit::event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase, WindowEvent};
+use winit::event::{DeviceId, ElementState, Force, MouseButton, Touch, TouchPhase, WindowEvent};
 
 const MOUSE: PointerInfo = PointerInfo {
     pointer_id: Some(PointerId::PRIMARY),
@@ -273,4 +273,105 @@ fn native_translation_uses_the_same_series_and_focus_reset() {
             .reduce(2.0, &contact(u64::MAX, TouchPhase::Ended))
             .is_none()
     );
+}
+
+#[test]
+fn native_contacts_report_canonical_button_masks_and_normalized_pressure() {
+    let mut reducer = WindowEventReducer::default();
+    let device_id = DeviceId::dummy();
+    let mouse = |button, state| WindowEvent::MouseInput {
+        device_id,
+        state,
+        button,
+    };
+    let translate = |reducer: &mut WindowEventReducer, event| {
+        let Some(WindowEventTranslation::Pointer(event)) = reducer.reduce(2.0, &event) else {
+            panic!("expected pointer event")
+        };
+        event
+    };
+    for (button, state, expected_pressure, held_primary, held_secondary) in [
+        (MouseButton::Left, ElementState::Pressed, 0.5, true, false),
+        (MouseButton::Right, ElementState::Pressed, 0.5, true, true),
+        (MouseButton::Left, ElementState::Released, 0.5, false, true),
+        (
+            MouseButton::Right,
+            ElementState::Released,
+            0.0,
+            false,
+            false,
+        ),
+    ] {
+        let event = translate(&mut reducer, mouse(button, state));
+        let state = match event {
+            PointerEvent::Down(edge) | PointerEvent::Up(edge) => edge.state,
+            _ => panic!("expected mouse edge"),
+        };
+        assert_eq!(state.pressure, expected_pressure);
+        assert_eq!(state.buttons.contains(PointerButton::Primary), held_primary);
+        assert_eq!(
+            state.buttons.contains(PointerButton::Secondary),
+            held_secondary
+        );
+    }
+
+    let touch = |phase, force| {
+        WindowEvent::Touch(Touch {
+            device_id,
+            phase,
+            location: (20.0, 30.0).into(),
+            force,
+            id: 42,
+        })
+    };
+    let PointerEvent::Down(down) = translate(
+        &mut reducer,
+        touch(
+            TouchPhase::Started,
+            Some(Force::Calibrated {
+                force: 10.0,
+                max_possible_force: 40.0,
+                altitude_angle: None,
+            }),
+        ),
+    ) else {
+        panic!("expected touch press")
+    };
+    assert_eq!(down.button, Some(PointerButton::Primary));
+    assert!(down.state.buttons.contains(PointerButton::Primary));
+    assert_eq!(down.state.pressure, 0.25);
+    for (force, expected) in [
+        (Some(Force::Normalized(0.75)), 0.75),
+        (Some(Force::Normalized(1.5)), 1.0),
+        (Some(Force::Normalized(-0.2)), 0.0),
+        (Some(Force::Normalized(f64::NAN)), 0.5),
+        (None, 0.5),
+    ] {
+        let PointerEvent::Move(moved) = translate(&mut reducer, touch(TouchPhase::Moved, force))
+        else {
+            panic!("expected touch move")
+        };
+        assert_eq!(moved.pointer, down.pointer);
+        assert!(moved.current.buttons.contains(PointerButton::Primary));
+        assert_eq!(moved.current.pressure, expected);
+    }
+    let PointerEvent::Up(up) = translate(
+        &mut reducer,
+        touch(TouchPhase::Ended, Some(Force::Normalized(1.0))),
+    ) else {
+        panic!("expected release")
+    };
+    assert_eq!(up.button, Some(PointerButton::Primary));
+    assert_eq!(up.pointer, down.pointer);
+    assert!(up.state.buttons.is_empty());
+    assert_eq!(up.state.pressure, 0.0);
+    assert_eq!(up.state.count, down.state.count);
+    let PointerEvent::Down(next) = translate(&mut reducer, touch(TouchPhase::Started, None)) else {
+        panic!("expected next touch")
+    };
+    assert_eq!(
+        next.state.count, 2,
+        "canonical button remains part of tap series"
+    );
+    assert_ne!(next.pointer.pointer_id, down.pointer.pointer_id);
 }
