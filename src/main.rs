@@ -243,6 +243,8 @@ fn global_identity(root: &Path) -> Result<String> {
     for (program, args) in [
         ("rustc", &["-vV"][..]),
         ("cargo", &["-V"][..]),
+        ("rustup", &["target", "list", "--installed"][..]),
+        ("rustup", &["component", "list", "--installed"][..]),
         ("uname", &["-srm"][..]),
         ("cc", &["--version"][..]),
         ("ld", &["--version"][..]),

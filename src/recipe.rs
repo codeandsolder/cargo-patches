@@ -1,5 +1,5 @@
 use super::{
-    command, digest, family_name, git, hex, init, live, package_name, path, relative_path, text,
+    digest, family_name, git, hex, init, live, package_name, path, relative_path, text,
     tracked_inputs,
 };
 use anyhow::{Context, Result, ensure};
