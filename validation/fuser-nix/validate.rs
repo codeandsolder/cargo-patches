@@ -75,4 +75,31 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn detached_unmount_ownership_outlives_event_loop() -> io::Result<()> {
+        let root =
+            std::env::current_dir()?.join(format!("fuse-unmount-owner-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let (destroyed, destroy_seen) = mpsc::channel();
+        let mut session = Session::new(RootFs(destroyed), &root, &Config::default())?;
+        let mut unmounter = session.take_unmounter();
+        let (reader, writer) = io::pipe()?;
+        let service = thread::spawn(move || session.run_until(reader.into()));
+        drop(writer);
+        let result = service.join().expect("FUSE service panicked");
+        let destroyed = destroy_seen.try_recv();
+        let still_mounted = fs::remove_dir(&root);
+        unmounter.unmount()?;
+        fs::remove_dir(&root)?;
+        result?;
+        destroyed.expect("filesystem not destroyed");
+        assert_eq!(
+            still_mounted
+                .expect_err("session unmounted externally owned mount")
+                .kind(),
+            io::ErrorKind::ResourceBusy
+        );
+        Ok(())
+    }
 }
