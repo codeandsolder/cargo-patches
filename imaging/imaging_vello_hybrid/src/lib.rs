@@ -268,6 +268,10 @@ pub enum Error {
     UnsupportedGlyphBlend,
     /// A filter configuration could not be translated.
     UnsupportedFilter,
+    /// The tile exceeded the raster budget or its contents could not be rendered.
+    Pattern(ImageRendererError),
+    /// The requested backdrop filters cannot be rendered.
+    UnsupportedBackdropFilter,
     /// Luminance masks are not supported by this backend yet.
     UnsupportedMask,
     /// Blurred rounded rectangle parameters cannot be represented by the native renderer.
@@ -298,7 +302,11 @@ impl core::fmt::Display for Error {
             Self::UnsupportedGlyphBlend => {
                 f.write_str("Vello hybrid does not support destructive glyph blending")
             }
+            Self::Pattern(err) => write!(f, "cannot render pattern tile: {err}"),
             Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::UnsupportedBackdropFilter => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::BackdropFilter, f)
+            }
             Self::UnsupportedMask => f.write_str("Vello hybrid does not support luminance masks"),
             Self::UnsupportedBlurredRoundedRect => f.write_str(
                 "Vello hybrid cannot represent these blurred rounded rectangle parameters",
@@ -313,6 +321,7 @@ impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::InvalidSource(error) => Some(error),
+            Self::Pattern(error) => Some(error),
             Self::Render(error) => Some(error),
             _ => None,
         }
@@ -889,6 +898,14 @@ fn map_texture_renderer_error(error: Error) -> TextureRendererError {
         Error::UnsupportedGlyphBlend => {
             TextureRendererError::Unsupported(RenderUnsupportedError::Glyph)
         }
+        Error::Pattern(ImageRendererError::Unsupported(error)) => {
+            TextureRendererError::Unsupported(error)
+        }
+        Error::Pattern(ImageRendererError::Content(error)) => TextureRendererError::Content(error),
+        Error::Pattern(error) => TextureRendererError::backend(error),
+        Error::UnsupportedBackdropFilter => {
+            TextureRendererError::Unsupported(RenderUnsupportedError::BackdropFilter)
+        }
         Error::UnsupportedFilter => {
             TextureRendererError::Unsupported(RenderUnsupportedError::Filter)
         }
@@ -1008,7 +1025,7 @@ impl imaging_wgpu::TextureImageRenderer for VelloHybridRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use imaging::{Painter, record::Scene, render::ImageTargetError};
+    use imaging::{GlyphStyle, Painter, record::Scene, render::ImageTargetError};
     use imaging_wgpu::HeadlessInitError;
     use kurbo::Rect;
     use peniko::{Blob, Brush, Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
@@ -1616,8 +1633,8 @@ mod tests {
         );
 
         for style in [
-            peniko::Style::Fill(peniko::Fill::NonZero),
-            peniko::Style::Stroke(kurbo::Stroke::new(1.5)),
+            GlyphStyle::Fill,
+            GlyphStyle::Stroke(kurbo::Stroke::new(1.5)),
         ] {
             let mut scene = VelloHybridScene::new(64, 64);
             {
@@ -1627,7 +1644,7 @@ mod tests {
                     .font_size(40.0)
                     .transform(kurbo::Affine::translate((8.0, 48.0)))
                     .draw(
-                        &style,
+                        style.as_ref(),
                         [imaging::record::Glyph {
                             id: 36,
                             x: 0.0,

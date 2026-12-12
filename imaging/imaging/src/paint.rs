@@ -10,7 +10,7 @@
 use crate::BrushRef;
 use alloc::string::{String, ToString};
 use kurbo::{Affine, BezPath, Rect, RoundedRect, Shape as _, Stroke, Vec2};
-use peniko::{Fill, Style};
+use peniko::Fill;
 
 use crate::{
     BlurredRoundedRect, Composite, Filter, MaskMode, NormalizedCoord,
@@ -20,6 +20,28 @@ use crate::{
         Scene,
     },
 };
+
+/// Edge coverage for a fill, stroke, or glyph run.
+///
+/// This controls geometry coverage only. Brush alpha, image sampling, clips,
+/// masks and group opacity remain independent. Backends without per-draw
+/// control can reject [`Self::Disabled`] as unsupported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AntiAliasing {
+    /// Use the renderer's normal antialiased edges.
+    #[default]
+    Enabled,
+    /// Use binary coverage at geometry edges.
+    Disabled,
+}
+
+impl AntiAliasing {
+    /// Whether to smooth geometry edges.
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
 
 /// Borrowed geometry payload.
 #[derive(Clone, Debug, PartialEq)]
@@ -233,17 +255,20 @@ impl<'a> ClipRef<'a> {
 
 /// Borrowed isolated group payload.
 ///
-/// The group renders its content in isolation, applies its filters, then applies
-/// the mask and isolated clip. Group opacity and blending apply once to that result.
+/// The group filters its isolated content, then draws it over any filtered backdrop.
+/// The mask and isolated clip apply to the combined result before group compositing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupRef<'a> {
     /// Optional isolated clip applied to the group result.
     pub clip: Option<ClipRef<'a>>,
     /// Optional retained mask applied to the group result before compositing.
     pub mask: Option<AppliedMaskRef<'a>>,
-    /// Filters applied before the mask, isolated clip, and compositing.
+    /// Filters applied only to the isolated foreground content.
     pub filters: FilterEffectsRef<'a>,
-    /// Maps filter user-space coordinates to the destination coordinate system.
+    /// Filters applied to parent-layer pixels as they exist at the start of the group.
+    /// The filtered pixels form the backdrop underneath the foreground content.
+    pub backdrop_filters: &'a [Filter],
+    /// Maps foreground and backdrop filter coordinates to the destination.
     ///
     /// Defaults to identity. Transformed replay prefixes this transform along with the content.
     /// Filter geometry and any embedded filter scenes stay in filter-local coordinates.
@@ -260,6 +285,7 @@ impl<'a> GroupRef<'a> {
             clip: None,
             mask: None,
             filters: FilterEffectsRef::Chain(&[]),
+            backdrop_filters: &[],
             filter_transform: Affine::IDENTITY,
             composite: Composite::default(),
         }
@@ -304,7 +330,19 @@ impl<'a> GroupRef<'a> {
         self
     }
 
-    /// Set the transform from filter user space to destination coordinates.
+    /// Filter already-drawn pixels in the immediate parent layer behind this group.
+    ///
+    /// The backdrop can sample outside the group's isolated clip. The current canvas
+    /// clip limits the result, and the isolated clip and mask further limit the
+    /// combined foreground and backdrop before compositing into the parent. An empty
+    /// chain leaves the group backdrop transparent.
+    #[must_use]
+    pub fn with_backdrop_filters(mut self, filters: &'a [Filter]) -> Self {
+        self.backdrop_filters = filters;
+        self
+    }
+
+    /// Set the transform from foreground and backdrop filter space to the destination.
     #[must_use]
     pub fn with_filter_transform(mut self, transform: Affine) -> Self {
         self.filter_transform = transform;
@@ -326,6 +364,7 @@ impl<'a> GroupRef<'a> {
             clip: self.clip.map(ClipRef::to_owned),
             mask: self.mask.map(|mask| mask.into_owned_with(define_mask)),
             filters: self.filters.to_owned(),
+            backdrop_filters: self.backdrop_filters.to_vec(),
             filter_transform: self.filter_transform,
             composite: self.composite,
         }
@@ -428,8 +467,10 @@ pub struct FillRef<'a> {
     pub fill_rule: Fill,
     /// Brush used by this draw.
     pub brush: BrushRef<'a>,
-    /// Optional brush-space transform (for gradients/images).
+    /// Optional brush-space transform for gradients, images and patterns.
     pub brush_transform: Option<Affine>,
+    /// Edge coverage for this draw.
+    pub anti_aliasing: AntiAliasing,
     /// Geometry to fill.
     pub shape: GeometryRef<'a>,
     /// Per-draw compositing.
@@ -451,6 +492,7 @@ impl<'a> FillRef<'a> {
             fill_rule: Fill::NonZero,
             brush: brush.into(),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: shape.into(),
             composite: Composite::default(),
         }
@@ -477,6 +519,13 @@ impl<'a> FillRef<'a> {
         self
     }
 
+    /// Set edge coverage for this draw. Defaults to [`AntiAliasing::Enabled`].
+    #[must_use]
+    pub fn anti_aliasing(mut self, anti_aliasing: AntiAliasing) -> Self {
+        self.anti_aliasing = anti_aliasing;
+        self
+    }
+
     /// Set the per-draw compositing state.
     #[must_use]
     pub fn composite(mut self, composite: Composite) -> Self {
@@ -492,6 +541,7 @@ impl<'a> FillRef<'a> {
             fill_rule: self.fill_rule,
             brush: self.brush.to_owned(),
             brush_transform: self.brush_transform,
+            anti_aliasing: self.anti_aliasing,
             shape: self.shape.to_owned(),
             composite: self.composite,
         }
@@ -515,8 +565,10 @@ pub struct StrokeRef<'a> {
     pub stroke: &'a Stroke,
     /// Brush used by this draw.
     pub brush: BrushRef<'a>,
-    /// Optional brush-space transform (for gradients/images).
+    /// Optional brush-space transform for gradients, images and patterns.
     pub brush_transform: Option<Affine>,
+    /// Edge coverage for this draw.
+    pub anti_aliasing: AntiAliasing,
     /// Geometry to stroke.
     pub shape: GeometryRef<'a>,
     /// Per-draw compositing.
@@ -541,6 +593,7 @@ impl<'a> StrokeRef<'a> {
             stroke,
             brush: brush.into(),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: shape.into(),
             composite: Composite::default(),
         }
@@ -560,6 +613,13 @@ impl<'a> StrokeRef<'a> {
         self
     }
 
+    /// Set edge coverage for this draw. Defaults to [`AntiAliasing::Enabled`].
+    #[must_use]
+    pub fn anti_aliasing(mut self, anti_aliasing: AntiAliasing) -> Self {
+        self.anti_aliasing = anti_aliasing;
+        self
+    }
+
     /// Set the per-draw compositing state.
     #[must_use]
     pub fn composite(mut self, composite: Composite) -> Self {
@@ -575,6 +635,7 @@ impl<'a> StrokeRef<'a> {
             stroke: self.stroke.clone(),
             brush: self.brush.to_owned(),
             brush_transform: self.brush_transform,
+            anti_aliasing: self.anti_aliasing,
             shape: self.shape.to_owned(),
             composite: self.composite,
         }
@@ -585,6 +646,37 @@ impl<'a> StrokeRef<'a> {
         Self {
             transform: prefix * self.transform,
             ..self
+        }
+    }
+}
+
+/// How to paint the glyph outlines in a run, with an owned or borrowed stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GlyphStyle<S = Stroke> {
+    /// Fill glyph outlines using nonzero winding.
+    Fill,
+    /// Stroke glyph outlines with this stroke style.
+    Stroke(S),
+}
+
+impl<S> GlyphStyle<S> {
+    /// Borrow the stroke style, if present.
+    #[must_use]
+    pub fn as_ref(&self) -> GlyphStyle<&S> {
+        match self {
+            Self::Fill => GlyphStyle::Fill,
+            Self::Stroke(stroke) => GlyphStyle::Stroke(stroke),
+        }
+    }
+}
+
+impl GlyphStyle<&Stroke> {
+    /// Copy this style into an owned glyph style.
+    #[must_use]
+    pub fn to_owned(self) -> GlyphStyle {
+        match self {
+            Self::Fill => GlyphStyle::Fill,
+            Self::Stroke(stroke) => GlyphStyle::Stroke(stroke.clone()),
         }
     }
 }
@@ -600,8 +692,10 @@ pub struct GlyphRunRef<'a> {
     pub glyph_transform: Option<Affine>,
     /// Optional brush-space transform applied after the global run transform.
     ///
-    /// This affects transformed brushes such as gradients and images; solid colors ignore it.
+    /// This affects gradients, images and patterns. Solid colors ignore it.
     pub brush_transform: Option<Affine>,
+    /// Edge coverage for this draw.
+    pub anti_aliasing: AntiAliasing,
     /// Font size in pixels per em.
     pub font_size: f32,
     /// Outward expansion of glyph outlines along each glyph-local axis, in font-size pixels.
@@ -609,19 +703,70 @@ pub struct GlyphRunRef<'a> {
     /// Components must be finite and nonnegative. Expansion precedes the glyph and run
     /// transforms; zero leaves that axis unchanged. Bitmap and color glyphs are unaffected.
     pub font_embolden: Vec2,
-    /// Whether glyph hinting is enabled.
-    pub hint: bool,
+    /// Vertical pixel alignment and outline hinting.
+    pub pixel_snap: GlyphPixelSnap,
     /// Normalized variation coordinates for a variable font instance.
     pub normalized_coords: &'a [NormalizedCoord],
     /// Fill or stroke style for the glyphs.
-    pub style: &'a Style,
+    pub style: GlyphStyle<&'a Stroke>,
     /// Brush used for the run.
     pub brush: BrushRef<'a>,
     /// Per-draw compositing.
     pub composite: Composite,
 }
 
+/// Vertical pixel alignment of positioned text. Horizontal positions stay fractional.
+///
+/// Snapping applies to glyph origins in device space for axis-aligned runs.
+/// It leaves the glyph-local transform and the brush transform alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlyphPixelSnap {
+    /// Keep fractional origins and unhinted outlines, for example during animation.
+    #[default]
+    None,
+    /// Round each baseline to the nearest device pixel without hinting outlines.
+    Baseline,
+    /// Snap baselines and request hinted outlines where the font and backend support it.
+    Hinted,
+}
+
+impl GlyphPixelSnap {
+    /// Whether the renderer should request hinted glyph outlines.
+    #[must_use]
+    pub const fn hints(self) -> bool {
+        matches!(self, Self::Hinted)
+    }
+}
+
 impl<'a> GlyphRunRef<'a> {
+    /// Resolve a glyph's run-space Y position when rendering at the final transform.
+    ///
+    /// Recorders should preserve the authored position. Backends should call this
+    /// after any replay transform has been applied, before drawing the glyph.
+    #[must_use]
+    pub fn baseline_y(&self, y: f32) -> f32 {
+        if self.pixel_snap == GlyphPixelSnap::None {
+            return y;
+        }
+        let [_, b, c, d, _, ty] = self.transform.as_coeffs();
+        if b != 0.0 || c != 0.0 || d == 0.0 {
+            return y;
+        }
+        let device_y = d * f64::from(y) + ty;
+        let snapped = kurbo::Point::new(0.0, device_y).round().y;
+        let offset = (snapped - ty) / d;
+        if offset.abs() > f64::from(f32::MAX) || !offset.is_finite() {
+            return y;
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "glyph positions are stored as f32"
+        )]
+        {
+            offset as f32
+        }
+    }
+
     /// Create a glyph run with default state.
     ///
     /// Defaults:
@@ -629,13 +774,13 @@ impl<'a> GlyphRunRef<'a> {
     /// - per-glyph transform: `None`
     /// - brush transform: `None`
     /// - font size: `16.0`
-    /// - hinting: `false`
+    /// - pixel snapping: [`GlyphPixelSnap::None`]
     /// - normalized variation coordinates: `&[]`
     /// - compositing: [`Composite::default()`]
     #[must_use]
     pub fn new(
         font: &'a peniko::FontData,
-        style: &'a Style,
+        style: GlyphStyle<&'a Stroke>,
         brush: impl Into<BrushRef<'a>>,
     ) -> Self {
         Self {
@@ -643,9 +788,10 @@ impl<'a> GlyphRunRef<'a> {
             transform: Affine::IDENTITY,
             glyph_transform: None,
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             font_size: 16.0,
             font_embolden: Vec2::ZERO,
-            hint: false,
+            pixel_snap: GlyphPixelSnap::None,
             normalized_coords: &[],
             style,
             brush: brush.into(),
@@ -660,6 +806,13 @@ impl<'a> GlyphRunRef<'a> {
         self
     }
 
+    /// Set edge coverage for this draw. Defaults to [`AntiAliasing::Enabled`].
+    #[must_use]
+    pub fn anti_aliasing(mut self, anti_aliasing: AntiAliasing) -> Self {
+        self.anti_aliasing = anti_aliasing;
+        self
+    }
+
     /// Convert a borrowed glyph run into an owned [`GlyphRun`].
     #[must_use]
     pub fn to_owned(self, glyphs: impl IntoIterator<Item = Glyph>) -> GlyphRun {
@@ -668,11 +821,12 @@ impl<'a> GlyphRunRef<'a> {
             transform: self.transform,
             glyph_transform: self.glyph_transform,
             brush_transform: self.brush_transform,
+            anti_aliasing: self.anti_aliasing,
             font_size: self.font_size,
             font_embolden: self.font_embolden,
-            hint: self.hint,
+            pixel_snap: self.pixel_snap,
             normalized_coords: self.normalized_coords.to_vec(),
-            style: self.style.clone(),
+            style: self.style.to_owned(),
             glyphs: glyphs.into_iter().collect(),
             brush: self.brush.to_owned(),
             composite: self.composite,
@@ -1090,6 +1244,7 @@ impl Group {
             clip: self.clip.as_ref().map(Clip::as_ref),
             mask,
             filters: self.filters.as_ref(),
+            backdrop_filters: &self.backdrop_filters,
             filter_transform: self.filter_transform,
             composite: self.composite,
         })
@@ -1127,11 +1282,12 @@ impl GlyphRun {
             transform: self.transform,
             glyph_transform: self.glyph_transform,
             brush_transform: self.brush_transform,
+            anti_aliasing: self.anti_aliasing,
             font_size: self.font_size,
             font_embolden: self.font_embolden,
-            hint: self.hint,
+            pixel_snap: self.pixel_snap,
             normalized_coords: &self.normalized_coords,
-            style: &self.style,
+            style: self.style.as_ref(),
             brush: (&self.brush).into(),
             composite: self.composite,
         }
@@ -1148,6 +1304,7 @@ impl Draw {
                 fill_rule,
                 brush,
                 brush_transform,
+                anti_aliasing,
                 shape,
                 composite,
             } => DrawRef::Fill(FillRef {
@@ -1155,6 +1312,7 @@ impl Draw {
                 fill_rule: *fill_rule,
                 brush: brush.into(),
                 brush_transform: *brush_transform,
+                anti_aliasing: *anti_aliasing,
                 shape: shape.as_ref(),
                 composite: *composite,
             }),
@@ -1163,6 +1321,7 @@ impl Draw {
                 stroke,
                 brush,
                 brush_transform,
+                anti_aliasing,
                 shape,
                 composite,
             } => DrawRef::Stroke(StrokeRef {
@@ -1170,6 +1329,7 @@ impl Draw {
                 stroke,
                 brush: brush.into(),
                 brush_transform: *brush_transform,
+                anti_aliasing: *anti_aliasing,
                 shape: shape.as_ref(),
                 composite: *composite,
             }),
@@ -1354,6 +1514,7 @@ mod tests {
                 }),
                 mask: None,
                 filters: FilterEffectsRef::Chain(&[]),
+                backdrop_filters: &[],
                 filter_transform: Affine::translate((5.0, 6.0)),
                 composite: Composite::default(),
             }
@@ -1389,6 +1550,7 @@ mod tests {
                 fill_rule: Fill::NonZero,
                 brush: BrushRef::Solid(peniko::Color::WHITE),
                 brush_transform: Some(Affine::translate((3.0, 4.0))),
+                anti_aliasing: AntiAliasing::default(),
                 shape: GeometryRef::Rect(Rect::new(0.0, 0.0, 3.0, 4.0)),
                 composite: Composite::default(),
             }
@@ -1407,14 +1569,31 @@ mod tests {
     }
 
     #[test]
+    fn baseline_snapping_uses_the_final_axis_aligned_transform() {
+        let font = FontData::new(peniko::Blob::from(alloc::vec![0_u8]), 0);
+        let mut run = GlyphRunRef::new(&font, GlyphStyle::Fill, peniko::Color::BLACK);
+        run.pixel_snap = GlyphPixelSnap::Baseline;
+        run.transform = Affine::translate((0., 0.25)) * Affine::scale(2.);
+        assert_eq!(run.baseline_y(0.25), 0.375);
+        for transform in [
+            Affine::rotate(0.1),
+            Affine::skew(0.5, 0.),
+            Affine::scale(0.),
+        ] {
+            run.transform = transform;
+            assert_eq!(run.baseline_y(0.25), 0.25);
+        }
+    }
+
+    #[test]
     fn glyph_run_ref_prepend_transform_only_prefixes_run_transform() {
         let font = FontData::new(peniko::Blob::new(Arc::new([0_u8, 1_u8, 2_u8, 3_u8])), 0);
-        let style = Style::Fill(Fill::NonZero);
-        let draw = GlyphRunRef::new(&font, &style, peniko::Color::BLACK);
+        let draw = GlyphRunRef::new(&font, GlyphStyle::Fill, peniko::Color::BLACK);
         let draw = GlyphRunRef {
             transform: Affine::translate((1.0, 2.0)),
             glyph_transform: Some(Affine::translate((3.0, 4.0))),
             brush_transform: Some(Affine::translate((7.0, 8.0))),
+            anti_aliasing: AntiAliasing::default(),
             font_size: 12.0,
             font_embolden: Vec2::new(0.5, 1.5),
             ..draw
@@ -1448,6 +1627,7 @@ mod tests {
             }),
             mask: None,
             filters: crate::filter::FilterEffects::Chain(vec![Filter::offset(2.0, 3.0)]),
+            backdrop_filters: vec![Filter::blur(2.0)],
             filter_transform: Affine::scale(2.0),
             composite: Composite::default(),
         });
@@ -1456,6 +1636,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: Some(Affine::translate((11.0, 12.0))),
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 13.0, 14.0)),
             composite: Composite::default(),
         });
@@ -1464,6 +1645,7 @@ mod tests {
             stroke: Stroke::new(3.0),
             brush: Brush::Solid(peniko::Color::BLACK),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 17.0, 18.0)),
             composite: Composite::default(),
         });
@@ -1473,11 +1655,12 @@ mod tests {
             transform: Affine::translate((19.0, 20.0)),
             glyph_transform: Some(Affine::translate((21.0, 22.0))),
             brush_transform: Some(Affine::translate((11.0, 12.0))),
+            anti_aliasing: AntiAliasing::default(),
             font_size: 12.0,
             font_embolden: Vec2::new(1.0, 2.0),
-            hint: false,
+            pixel_snap: GlyphPixelSnap::None,
             normalized_coords: vec![],
-            style: Style::Fill(Fill::NonZero),
+            style: GlyphStyle::Fill,
             glyphs: vec![Glyph {
                 id: 7,
                 x: 0.0,
@@ -1520,6 +1703,7 @@ mod tests {
                 }),
                 mask: None,
                 filters: crate::filter::FilterEffects::Chain(vec![Filter::offset(2.0, 3.0)]),
+                backdrop_filters: vec![Filter::blur(2.0)],
                 filter_transform: transform * Affine::scale(2.0),
                 composite: Composite::default(),
             }
@@ -1531,6 +1715,7 @@ mod tests {
                 fill_rule: Fill::NonZero,
                 brush: Brush::Solid(peniko::Color::WHITE),
                 brush_transform: Some(Affine::translate((11.0, 12.0))),
+                anti_aliasing: AntiAliasing::default(),
                 shape: Geometry::Rect(Rect::new(0.0, 0.0, 13.0, 14.0)),
                 composite: Composite::default(),
             }
@@ -1542,6 +1727,7 @@ mod tests {
                 stroke: Stroke::new(3.0),
                 brush: Brush::Solid(peniko::Color::BLACK),
                 brush_transform: None,
+                anti_aliasing: AntiAliasing::default(),
                 shape: Geometry::Rect(Rect::new(0.0, 0.0, 17.0, 18.0)),
                 composite: Composite::default(),
             }

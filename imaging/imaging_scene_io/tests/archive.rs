@@ -12,7 +12,7 @@ use imaging::{
 use imaging_scene_io::SerializeConfig;
 use imaging_scene_io::{SceneArchive, SceneArchiveError, replay_dimensions};
 use kurbo::{Affine, Rect, Stroke, Vec2};
-use peniko::{Blob, Color, Fill, FontData, ImageAlphaType, ImageData, ImageFormat};
+use peniko::{Blob, Color, FontData, ImageAlphaType, ImageData, ImageFormat};
 
 fn sample_font() -> FontData {
     FontData::new(Blob::from(vec![9_u8, 8, 7, 6, 5]), 0)
@@ -44,6 +44,24 @@ fn preserves_contexts_across_archive_roundtrip() {
             });
         });
     }
+
+    assert_eq!(scene, zip_roundtrip(&scene).to_scene().unwrap());
+}
+
+#[test]
+fn preserves_backdrop_filters_across_archive_roundtrip() {
+    let mut scene = record::Scene::new();
+    let bounds = Rect::new(0.0, 0.0, 8.0, 8.0);
+    let mut painter = Painter::new(&mut scene);
+    painter.fill_rect(bounds, Color::BLACK);
+    painter.with_group(
+        GroupRef::new()
+            .with_clip(imaging::ClipRef::fill(bounds))
+            .with_filters(&[Filter::blur(1.0)])
+            .with_backdrop_filters(&[Filter::offset(2.0, 0.0), Filter::blur(2.0)])
+            .with_filter_transform(Affine::scale(2.0)),
+        |group| group.fill_rect(bounds, Color::WHITE),
+    );
 
     assert_eq!(scene, zip_roundtrip(&scene).to_scene().unwrap());
 }
@@ -138,11 +156,16 @@ fn preserves_glyph_runs_and_strokes() {
         painter
             .glyphs(&font, Color::BLACK)
             .font_size(18.0)
-            .hint(true)
+            .pixel_snap(imaging::GlyphPixelSnap::Hinted)
             .normalized_coords(&[120, -40])
             .brush_transform(Some(Affine::translate((2.0, 3.0))))
             .font_embolden(Vec2::new(0.9, 1.5))
-            .draw(&peniko::Style::Fill(Fill::NonZero), glyphs);
+            .fill_glyphs(glyphs);
+        painter
+            .glyphs(&font, Color::BLACK)
+            .font_size(18.0)
+            .pixel_snap(imaging::GlyphPixelSnap::Baseline)
+            .stroke_glyphs(&Stroke::new(1.0), glyphs);
         painter
             .stroke(
                 Rect::new(0.0, 0.0, 12.0, 8.0),
@@ -179,7 +202,7 @@ fn supports_font_subsetting_via_public_config() {
         painter
             .glyphs(&font, Color::BLACK)
             .font_size(18.0)
-            .draw(&peniko::Style::Fill(Fill::NonZero), glyphs);
+            .fill_glyphs(glyphs);
     }
 
     let archive = SceneArchive::from_scene_with_config(
@@ -202,6 +225,39 @@ fn zip_roundtrip(scene: &record::Scene) -> SceneArchive {
     archive.write_to(&mut bytes).unwrap();
     bytes.set_position(0);
     SceneArchive::read_from(bytes).unwrap()
+}
+
+#[test]
+fn roundtrips_edge_coverage() {
+    let mut scene = record::Scene::new();
+    let mut p = Painter::new(&mut scene);
+    let rect = Rect::new(0., 0., 20., 20.);
+    let aa = imaging::AntiAliasing::Disabled;
+    p.fill(rect, Color::BLACK).anti_aliasing(aa).draw();
+    p.stroke(rect, &Stroke::new(1.), Color::WHITE)
+        .anti_aliasing(aa)
+        .draw();
+    p.glyphs(&valid_font(), Color::BLACK)
+        .anti_aliasing(aa)
+        .fill_glyphs([record::Glyph {
+            id: 1,
+            x: 1.,
+            y: 2.,
+        }]);
+    let restored = zip_roundtrip(&scene).to_scene().unwrap();
+    for cmd in restored.commands() {
+        let record::Command::Draw(id) = *cmd else {
+            panic!("expected a draw")
+        };
+        let actual = match restored.draw_op(id) {
+            record::Draw::Fill { anti_aliasing, .. }
+            | record::Draw::Stroke { anti_aliasing, .. } => *anti_aliasing,
+            record::Draw::GlyphRun(run) => run.anti_aliasing,
+            _ => panic!("unexpected draw"),
+        };
+        assert_eq!(actual, aa);
+    }
+    assert_eq!(restored.commands().len(), 3);
 }
 
 #[test]
@@ -378,6 +434,39 @@ fn snapshots_each_live_resource_once_and_checks_pixel_layout() {
     ));
 }
 
+#[test]
+fn freezes_live_images_inside_shared_patterns() {
+    let handle = ExternalImage::new(1, 1, ImageAlphaType::Alpha);
+    let bounds = Rect::new(0., 0., 1., 1.);
+    let mut tile = record::Scene::new();
+    Painter::new(&mut tile).draw_image(&handle, Affine::IDENTITY);
+    let pattern = imaging::Pattern::new(tile, bounds);
+    let mut scene = record::Scene::new();
+    let mut p = Painter::new(&mut scene);
+    p.fill_rect(bounds, &pattern);
+    p.fill_rect(bounds, &pattern);
+    assert!(scene.has_external_images());
+    assert!(matches!(
+        SceneArchive::capture(&scene, 1, 1),
+        Err(SceneArchiveError::ExternalImage(_))
+    ));
+    let mut calls = 0;
+    let archive = SceneArchive::capture_with_images(&scene, 1, 1, |_| {
+        calls += 1;
+        Some(ImageData {
+            data: Blob::from(vec![255, 0, 0, 255]),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width: 1,
+            height: 1,
+        })
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(archive.summary().subscenes, 1);
+    assert!(!archive.to_scene().unwrap().has_external_images());
+}
+
 fn nested_masks(depth: usize) -> record::Scene {
     let mut scene = record::Scene::new();
     let bounds = Rect::new(0.0, 0.0, 8.0, 8.0);
@@ -403,6 +492,27 @@ fn nested_masks(depth: usize) -> record::Scene {
 }
 
 #[test]
+fn shared_masks_are_stored_once_and_keep_each_transform() {
+    let mut scene = record::Scene::new();
+    let mask = scene.define_mask(record::Mask::new(MaskMode::Alpha, nested_masks(1)));
+    for offset in 0..100 {
+        scene.push_group(record::Group {
+            mask: Some(record::AppliedMask {
+                mask,
+                transform: Affine::translate((f64::from(offset), 0.)),
+            }),
+            ..record::Group::default()
+        });
+        Painter::new(&mut scene).fill_rect(Rect::new(0., 0., 128., 8.), Color::WHITE);
+        scene.pop_group();
+    }
+    let archive = zip_roundtrip(&scene);
+    // One shared mask and its own nested mask.
+    assert_eq!(archive.summary().subscenes, 2);
+    assert_eq!(archive.to_scene().unwrap(), scene);
+}
+
+#[test]
 fn deeply_nested_masks_roundtrip_through_zip() {
     let scene = nested_masks(32);
     assert_eq!(zip_roundtrip(&scene).to_scene().unwrap(), scene);
@@ -410,6 +520,14 @@ fn deeply_nested_masks_roundtrip_through_zip() {
 
 #[test]
 fn capture_rejects_subscenes_beyond_the_depth_limit() {
+    let rect = Rect::new(0., 0., 8., 8.);
+    let mut scene = record::Scene::new();
+    let tile = imaging::Pattern::new(nested_masks(32), rect);
+    Painter::new(&mut scene).fill_rect(rect, &tile);
+    assert!(matches!(
+        SceneArchive::capture(&scene, 8, 8),
+        Err(SceneArchiveError::SubsceneDepthExceeded)
+    ));
     let scene = nested_masks(33);
     assert!(matches!(
         SceneArchive::capture(&scene, 8, 8),

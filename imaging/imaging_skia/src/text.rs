@@ -7,11 +7,10 @@ use skia_safe as sk;
 use super::brushes::{brush_to_paint, map_blend_mode};
 use super::caches::ImageCache;
 use super::geometry::{
-    affine_to_matrix, apply_stroke_style, bez_to_sk_path, f64_to_f32, path_with_fill_rule,
-    set_matrix,
+    affine_to_matrix, apply_stroke_style, bez_to_sk_path, f64_to_f32, set_matrix,
 };
 use crate::Error;
-use imaging::GlyphRunRef;
+use imaging::{GlyphRunRef, GlyphStyle};
 use kurbo::Affine;
 use std::cell::{RefCell, RefMut};
 use std::collections::HashMap;
@@ -133,7 +132,7 @@ impl FontCache {
         let font_key = FontKey {
             typeface: typeface_key.clone(),
             font_size_bits: glyph_run.font_size.to_bits(),
-            hint: glyph_run.hint,
+            hint: glyph_run.pixel_snap.hints(),
         };
 
         if let Some(font) = self.fonts.get(&font_key) {
@@ -141,7 +140,7 @@ impl FontCache {
         } else {
             let typeface = self.typeface_for_key(&typeface_key, glyph_run.font)?;
             let mut font = sk::Font::from_typeface(typeface, glyph_run.font_size);
-            font.set_hinting(if glyph_run.hint {
+            font.set_hinting(if glyph_run.pixel_snap.hints() {
                 sk::FontHinting::Slight
             } else {
                 sk::FontHinting::None
@@ -303,24 +302,23 @@ pub(super) fn draw_glyph_run(
 
     set_matrix(canvas, glyph_run.transform);
 
-    if glyph_run.brush.as_raster().is_none() {
-        return Err(Error::UnsupportedExternalImage);
-    }
-    let Some(mut sk_paint) = brush_to_paint(
+    let mut sk_paint = brush_to_paint(
         glyph_run.brush,
         glyph_run.composite.alpha,
         glyph_run.brush_transform.unwrap_or(Affine::IDENTITY),
         image_cache,
-    ) else {
-        return Err(Error::Internal("invalid image brush"));
-    };
+    )?;
+    if !glyph_run.anti_aliasing.is_enabled() {
+        sk_paint.set_anti_alias(false);
+        font.set_edging(sk::font::Edging::Alias);
+    }
     sk_paint.set_blend_mode(map_blend_mode(&glyph_run.composite.blend));
 
     match glyph_run.style {
-        peniko::Style::Fill(_) => {
+        GlyphStyle::Fill => {
             sk_paint.set_style(sk::PaintStyle::Fill);
         }
-        peniko::Style::Stroke(stroke) => apply_stroke_style(&mut sk_paint, stroke),
+        GlyphStyle::Stroke(stroke) => apply_stroke_style(&mut sk_paint, stroke),
     }
 
     let mut glyph_ids = Vec::new();
@@ -330,10 +328,10 @@ pub(super) fn draw_glyph_run(
             return Err(Error::InvalidGlyphId);
         };
         glyph_ids.push(glyph_id);
-        positions.push(sk::Point::new(glyph.x, glyph.y));
+        positions.push(sk::Point::new(glyph.x, glyph_run.baseline_y(glyph.y)));
     }
 
-    font.set_subpixel(true);
+    font.set_subpixel(true).set_baseline_snap(false);
     if glyph_run.font_embolden != kurbo::Vec2::ZERO {
         for (&id, position) in glyph_ids.iter().zip(&positions) {
             if let Some(path) = font.get_path(id) {
@@ -350,10 +348,6 @@ pub(super) fn draw_glyph_run(
                         * glyph_transform,
                 );
                 if let Some(path) = bez_to_sk_path(&path) {
-                    let path = match glyph_run.style {
-                        peniko::Style::Fill(rule) => path_with_fill_rule(&path, *rule),
-                        peniko::Style::Stroke(_) => path,
-                    };
                     canvas.draw_path(&path, &sk_paint);
                 }
             } else {

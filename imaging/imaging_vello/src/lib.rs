@@ -114,8 +114,8 @@
 //! }
 //! ```
 //!
-//! Note: Vello uses a single layer stack for clipping and blending. Scenes that interleave clips
-//! and groups in ways Vello cannot represent may return [`Error::UnbalancedLayerStack`].
+//! Close clips and groups in reverse order of opening. An unvalidated stream that violates
+//! this rule may return [`Error::UnbalancedLayerStack`].
 
 //! # External Images
 //!
@@ -183,17 +183,19 @@ pub enum Error {
     WrongRenderer,
     /// A filter configuration could not be translated.
     UnsupportedFilter,
+    /// The tile exceeded the raster budget or its contents could not be rendered.
+    Pattern(ImageRendererError),
+    /// The requested backdrop filters cannot be rendered.
+    UnsupportedBackdropFilter,
     /// A masking primitive is not supported by this backend.
     UnsupportedMask,
     /// Glyph draws with non-default blend modes are not supported by this backend yet.
     UnsupportedGlyphBlend,
+    /// Vello Research configures antialiasing for the entire target.
+    UnsupportedAntiAliasing,
     /// Blurred rounded rect draws with non-default blend modes are not supported by this backend yet.
     UnsupportedBlurredRoundedRectBlend,
-    /// The clip/group stack was not well-nested for this backend.
-    ///
-    /// Vello uses a single layer stack for both clipping and blending; `imaging` tracks these as
-    /// separate stacks, so scenes that interleave them (e.g. `push_clip`, `push_group`, `pop_clip`)
-    /// cannot be represented directly.
+    /// An unvalidated stream violated clip and group nesting.
     UnbalancedLayerStack,
     /// Vello returned a render error.
     Render(vello::Error),
@@ -212,8 +214,15 @@ impl core::fmt::Display for Error {
                 image.height()
             ),
             Self::WrongRenderer => f.write_str("encoded scene belongs to a different renderer"),
+            Self::Pattern(err) => write!(f, "cannot render pattern tile: {err}"),
             Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::UnsupportedBackdropFilter => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::BackdropFilter, f)
+            }
             Self::UnsupportedMask => core::fmt::Display::fmt(&RenderUnsupportedError::Mask, f),
+            Self::UnsupportedAntiAliasing => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::AntiAliasing, f)
+            }
             Self::UnsupportedGlyphBlend => {
                 f.write_str("Vello glyphs require the default blend mode")
             }
@@ -233,6 +242,7 @@ impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::InvalidSource(error) => Some(error),
+            Self::Pattern(error) => Some(error),
             Self::Render(error) => Some(error),
             _ => None,
         }
@@ -591,10 +601,21 @@ fn map_texture_renderer_error(error: Error) -> TextureRendererError {
         Error::InvalidSource(error) => {
             TextureRendererError::Content(RenderContentError::InvalidSource(error))
         }
+        Error::Pattern(ImageRendererError::Unsupported(error)) => {
+            TextureRendererError::Unsupported(error)
+        }
+        Error::Pattern(ImageRendererError::Content(error)) => TextureRendererError::Content(error),
+        Error::Pattern(error) => TextureRendererError::backend(error),
+        Error::UnsupportedBackdropFilter => {
+            TextureRendererError::Unsupported(RenderUnsupportedError::BackdropFilter)
+        }
         Error::UnsupportedFilter => {
             TextureRendererError::Unsupported(RenderUnsupportedError::Filter)
         }
         Error::UnsupportedMask => TextureRendererError::Unsupported(RenderUnsupportedError::Mask),
+        Error::UnsupportedAntiAliasing => {
+            TextureRendererError::Unsupported(RenderUnsupportedError::AntiAliasing)
+        }
         Error::UnsupportedGlyphBlend => {
             TextureRendererError::Unsupported(RenderUnsupportedError::Glyph)
         }
@@ -710,7 +731,7 @@ impl imaging_wgpu::TextureImageRenderer for VelloRenderer {
 mod tests {
     use super::*;
     use imaging::{
-        Painter,
+        GlyphStyle, Painter,
         render::{ImageBufferTarget, ImageTargetError},
     };
     use imaging_wgpu::HeadlessInitError;
@@ -1260,8 +1281,8 @@ mod tests {
         ];
         for brush in &brushes {
             for style in [
-                peniko::Style::Fill(peniko::Fill::NonZero),
-                peniko::Style::Stroke(kurbo::Stroke::new(3.0)),
+                GlyphStyle::Fill,
+                GlyphStyle::Stroke(kurbo::Stroke::new(3.0)),
             ] {
                 let mut scene = Scene::new();
                 Painter::new(&mut scene)
@@ -1272,7 +1293,7 @@ mod tests {
                         ..Default::default()
                     })
                     .draw(
-                        &style,
+                        style.as_ref(),
                         [imaging::record::Glyph {
                             id: 36,
                             x: 8.0,

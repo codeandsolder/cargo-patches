@@ -76,7 +76,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use imaging::{
     BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, Filter, GeometryRef, GlyphRunRef,
-    GroupRef, MaskColorSpace, MaskMode, PaintSink, RgbaImage, StrokeRef,
+    GlyphStyle, GroupRef, MaskColorSpace, MaskMode, PaintSink, RgbaImage, StrokeRef,
     filter::FilterEffectsRef,
     record::{ContextNote, Scene, ValidateError, replay, replay_transformed},
     render::{
@@ -85,7 +85,7 @@ use imaging::{
     },
 };
 use kurbo::{Affine, Shape as _};
-use peniko::{BlendMode, Brush, Fill, Style};
+use peniko::{BlendMode, Brush, Fill};
 use vello_common::filter_effects::{EdgeMode, Filter as VelloFilter, FilterPrimitive};
 use vello_common::paint::{Image as VelloImage, ImageSource};
 pub use vello_cpu::HintCacheConfig;
@@ -104,6 +104,10 @@ pub enum Error {
     UnsupportedExternalImage,
     /// A filter configuration could not be translated.
     UnsupportedFilter,
+    /// The tile exceeded the raster budget or its contents could not be rendered.
+    Pattern(ImageRendererError),
+    /// The requested backdrop filters cannot be rendered.
+    UnsupportedBackdropFilter,
     /// An internal invariant was violated.
     Internal(&'static str),
 }
@@ -115,7 +119,11 @@ impl core::fmt::Display for Error {
             Self::UnsupportedExternalImage => {
                 core::fmt::Display::fmt(&RenderUnsupportedError::ExternalImage, f)
             }
+            Self::Pattern(err) => write!(f, "cannot render pattern tile: {err}"),
             Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::UnsupportedBackdropFilter => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::BackdropFilter, f)
+            }
             Self::Internal(message) => write!(f, "Vello CPU renderer error: {message}"),
         }
     }
@@ -125,6 +133,7 @@ impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::InvalidSource(error) => Some(error),
+            Self::Pattern(error) => Some(error),
             _ => None,
         }
     }
@@ -139,6 +148,17 @@ struct ContextTrace {
     failure: Vec<ContextNote>,
 }
 
+// All entries have the same dimensions. Resizing clears the cache.
+fn mask_cache_capacity(width: u16, height: u16) -> usize {
+    const MAX_COVERAGE_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 16;
+    let bytes = usize::from(width) * usize::from(height);
+    MAX_COVERAGE_BYTES
+        .checked_div(bytes)
+        .unwrap_or(0)
+        .min(MAX_ENTRIES)
+}
+
 /// Renderer that executes `imaging` commands using `vello_cpu`.
 #[derive(Debug)]
 pub struct VelloCpuRenderer {
@@ -149,6 +169,7 @@ pub struct VelloCpuRenderer {
     height: u16,
     tolerance: f64,
     error: Option<Error>,
+    brushes: imaging::render::RasterBrushCache,
     context_trace: Option<ContextTrace>,
     clip_depth: u32,
     group_layers: Vec<usize>,
@@ -199,6 +220,7 @@ impl VelloCpuRenderer {
             height,
             tolerance: 0.1,
             error: None,
+            brushes: imaging::render::RasterBrushCache::default(),
             context_trace: None,
             clip_depth: 0,
             group_layers: Vec::new(),
@@ -231,7 +253,9 @@ impl VelloCpuRenderer {
 
     /// Drop any realized mask artifacts cached by the renderer.
     ///
-    /// The cache is renderer-scoped so unchanged masked subscenes can be reused across renders.
+    /// The renderer retains up to 16 recently used masks across frames, with at most
+    /// 16 MiB of coverage data in total. Each mask also retains its source scene.
+    /// Larger masks are rendered on demand without caching.
     /// Call this if you need to release memory aggressively or after changing assumptions that
     /// affect mask realization outside the recorded scene itself.
     pub fn clear_cached_masks(&mut self) {
@@ -247,6 +271,7 @@ impl VelloCpuRenderer {
         } else if size != (self.width, self.height) {
             self.clear_cached_masks();
         }
+        self.brushes = imaging::render::RasterBrushCache::default();
         self.ctx.reset_with(options);
         (self.width, self.height) = size;
         self.error = None;
@@ -379,13 +404,20 @@ impl VelloCpuRenderer {
     fn brush_to_paint(
         &mut self,
         brush: imaging::BrushRef<'_>,
+        transform: Affine,
+        brush_transform: &mut Option<Affine>,
         composite: Composite,
     ) -> Option<vello_cpu::PaintType> {
-        let Some(brush) = brush.as_raster() else {
+        if matches!(brush, imaging::BrushRef::Image(image) if image.as_raster().is_none()) {
             self.set_error_once(Error::UnsupportedExternalImage);
             return None;
-        };
-        let brush = brush.to_owned().multiply_alpha(composite.alpha);
+        }
+        let brush = self
+            .brushes
+            .resolve(brush, transform, brush_transform, Self::new)
+            .map_err(|error| self.set_error_once(Error::Pattern(error)))
+            .ok()?
+            .multiply_alpha(composite.alpha);
         let paint: vello_cpu::PaintType = match brush {
             Brush::Solid(c) => Brush::Solid(c),
             Brush::Gradient(g) => Brush::Gradient(g),
@@ -427,10 +459,15 @@ impl VelloCpuRenderer {
 
     fn draw_glyph_run(
         &mut self,
-        glyph_run: GlyphRunRef<'_>,
+        mut glyph_run: GlyphRunRef<'_>,
         glyphs: &mut dyn Iterator<Item = imaging::record::Glyph>,
     ) {
-        let Some(paint) = self.brush_to_paint(glyph_run.brush, glyph_run.composite) else {
+        let Some(paint) = self.brush_to_paint(
+            glyph_run.brush,
+            glyph_run.transform,
+            &mut glyph_run.brush_transform,
+            glyph_run.composite,
+        ) else {
             return;
         };
         self.ctx.set_transform(glyph_run.transform);
@@ -444,13 +481,13 @@ impl VelloCpuRenderer {
             .map(|glyph| VelloGlyph {
                 id: glyph.id,
                 x: glyph.x,
-                y: glyph.y,
+                y: glyph_run.baseline_y(glyph.y),
             })
             .collect::<Vec<_>>();
 
         let result = match glyph_run.style {
-            Style::Fill(fill_rule) => {
-                self.ctx.set_fill_rule(*fill_rule);
+            GlyphStyle::Fill => {
+                self.ctx.set_fill_rule(Fill::NonZero);
                 let builder = self
                     .ctx
                     .glyph_run(&mut self.resources, glyph_run.font)
@@ -459,7 +496,7 @@ impl VelloCpuRenderer {
                         glyph_run.font_embolden.x,
                         glyph_run.font_embolden.y,
                     )))
-                    .hint(glyph_run.hint)
+                    .hint(glyph_run.pixel_snap.hints())
                     .normalized_coords(glyph_run.normalized_coords);
                 let builder = if let Some(transform) = glyph_run.glyph_transform {
                     builder.glyph_transform(transform)
@@ -468,7 +505,7 @@ impl VelloCpuRenderer {
                 };
                 builder.fill_glyphs(glyphs.iter().copied())
             }
-            Style::Stroke(stroke) => {
+            GlyphStyle::Stroke(stroke) => {
                 self.ctx.set_stroke(stroke.clone());
                 let builder = self
                     .ctx
@@ -478,7 +515,7 @@ impl VelloCpuRenderer {
                         glyph_run.font_embolden.x,
                         glyph_run.font_embolden.y,
                     )))
-                    .hint(glyph_run.hint)
+                    .hint(glyph_run.pixel_snap.hints())
                     .normalized_coords(glyph_run.normalized_coords);
                 let builder = if let Some(transform) = glyph_run.glyph_transform {
                     builder.glyph_transform(transform)
@@ -570,17 +607,18 @@ impl VelloCpuRenderer {
     }
 
     fn lookup_cached_mask(
-        &self,
+        &mut self,
         scene: &Scene,
         mode: MaskMode,
         transform: Affine,
     ) -> Option<vello_cpu::Mask> {
-        self.mask_cache
-            .iter()
-            .find(|entry| {
-                entry.mode == mode && entry.transform == transform && entry.scene == *scene
-            })
-            .map(|entry| entry.mask.clone())
+        let index = self.mask_cache.iter().position(|entry| {
+            entry.mode == mode && entry.transform == transform && entry.scene == *scene
+        })?;
+        let entry = self.mask_cache.remove(index)?;
+        let mask = entry.mask.clone();
+        self.mask_cache.push_back(entry);
+        Some(mask)
     }
 
     fn store_cached_mask(
@@ -590,6 +628,13 @@ impl VelloCpuRenderer {
         transform: Affine,
         mask: vello_cpu::Mask,
     ) {
+        let capacity = mask_cache_capacity(self.width, self.height);
+        if capacity == 0 {
+            return;
+        }
+        if self.mask_cache.len() == capacity {
+            self.mask_cache.pop_front();
+        }
         // TODO: If more backends end up wanting realized-mask caches, add a portable scene/cache
         // key at the imaging layer instead of retaining whole scenes in backend-local caches.
         self.mask_cache.push_back(CachedMask {
@@ -642,6 +687,10 @@ fn map_image_renderer_error(error: Error) -> ImageRendererError {
         }
         Error::UnsupportedExternalImage => {
             ImageRendererError::Unsupported(RenderUnsupportedError::ExternalImage)
+        }
+        Error::Pattern(error) => error,
+        Error::UnsupportedBackdropFilter => {
+            ImageRendererError::Unsupported(RenderUnsupportedError::BackdropFilter)
         }
         Error::UnsupportedFilter => ImageRendererError::Unsupported(RenderUnsupportedError::Filter),
         Error::Internal("image target dimensions do not match renderer output") => {
@@ -819,6 +868,10 @@ impl PaintSink for VelloCpuRenderer {
         if self.error.is_some() {
             return;
         }
+        if !group.backdrop_filters.is_empty() {
+            self.set_error_once(Error::UnsupportedBackdropFilter);
+            return;
+        }
         let FilterEffectsRef::Chain(filters) = group.filters else {
             self.set_error_once(Error::UnsupportedFilter);
             return;
@@ -895,14 +948,21 @@ impl PaintSink for VelloCpuRenderer {
         self.ctx.pop_layer();
     }
 
-    fn fill(&mut self, draw: FillRef<'_>) {
+    fn fill(&mut self, mut draw: FillRef<'_>) {
         if self.error.is_some() {
             return;
         }
 
-        let Some(paint) = self.brush_to_paint(draw.brush, draw.composite) else {
+        let Some(paint) = self.brush_to_paint(
+            draw.brush,
+            draw.transform,
+            &mut draw.brush_transform,
+            draw.composite,
+        ) else {
             return;
         };
+        self.ctx
+            .set_aliasing_threshold((!draw.anti_aliasing.is_enabled()).then_some(127));
         self.ctx.set_transform(draw.transform);
         self.ctx.set_fill_rule(draw.fill_rule);
         self.ctx
@@ -919,16 +979,24 @@ impl PaintSink for VelloCpuRenderer {
             GeometryRef::Path(p) => self.ctx.fill_path(p),
             GeometryRef::OwnedPath(p) => self.ctx.fill_path(&p),
         }
+        self.ctx.set_aliasing_threshold(None);
     }
 
-    fn stroke(&mut self, draw: StrokeRef<'_>) {
+    fn stroke(&mut self, mut draw: StrokeRef<'_>) {
         if self.error.is_some() {
             return;
         }
 
-        let Some(paint) = self.brush_to_paint(draw.brush, draw.composite) else {
+        let Some(paint) = self.brush_to_paint(
+            draw.brush,
+            draw.transform,
+            &mut draw.brush_transform,
+            draw.composite,
+        ) else {
             return;
         };
+        self.ctx
+            .set_aliasing_threshold((!draw.anti_aliasing.is_enabled()).then_some(127));
         self.ctx.set_transform(draw.transform);
         self.ctx.set_stroke(draw.stroke.clone());
         self.ctx
@@ -945,6 +1013,7 @@ impl PaintSink for VelloCpuRenderer {
             GeometryRef::Path(p) => self.ctx.stroke_path(p),
             GeometryRef::OwnedPath(p) => self.ctx.stroke_path(&p),
         }
+        self.ctx.set_aliasing_threshold(None);
     }
 
     fn glyph_run(
@@ -955,7 +1024,10 @@ impl PaintSink for VelloCpuRenderer {
         if self.error.is_some() {
             return;
         }
+        self.ctx
+            .set_aliasing_threshold((!draw.anti_aliasing.is_enabled()).then_some(127));
         self.draw_glyph_run(draw, glyphs);
+        self.ctx.set_aliasing_threshold(None);
     }
 
     fn blurred_rounded_rect(&mut self, draw: BlurredRoundedRect) {
@@ -976,6 +1048,22 @@ mod tests {
     };
     use kurbo::Rect;
     use peniko::Color;
+
+    #[test]
+    fn rendering_reports_unsupported_backdrop_filters() {
+        let mut scene = Scene::new();
+        Painter::new(&mut scene).with_group(
+            GroupRef::new().with_backdrop_filters(&[Filter::blur(1.0)]),
+            |_| {},
+        );
+
+        assert!(matches!(
+            ImageRenderer::render_source(&mut VelloCpuRenderer::new(8, 8), &mut &scene, 8, 8),
+            Err(ImageRendererError::Unsupported(
+                RenderUnsupportedError::BackdropFilter
+            ))
+        ));
+    }
 
     fn masked_scene(mode: MaskMode) -> Scene {
         let mut mask = Scene::new();
@@ -1059,6 +1147,36 @@ mod tests {
 
         renderer.render_scene(&scene, 64, 64).unwrap();
         assert_eq!(renderer.mask_cache.len(), 1);
+    }
+
+    #[test]
+    fn mask_cache_bounds_coverage_and_retains_recent_transforms() {
+        assert_eq!(mask_cache_capacity(3840, 2160), 2);
+        assert_eq!(mask_cache_capacity(8192, 4096), 0);
+        let mut renderer = VelloCpuRenderer::new(64, 64);
+        let mask = masked_scene(MaskMode::Alpha);
+        let translate = |frame: i32| Affine::translate((f64::from(frame), 0.0));
+        for frame in 0..16 {
+            renderer
+                .render_mask(&mask, MaskMode::Alpha, translate(frame))
+                .unwrap();
+        }
+        let first = renderer
+            .render_mask(&mask, MaskMode::Alpha, translate(0))
+            .unwrap();
+        renderer
+            .render_mask(&mask, MaskMode::Alpha, translate(16))
+            .unwrap();
+        assert_eq!(renderer.mask_cache.len(), 16);
+        assert!(
+            renderer
+                .lookup_cached_mask(&mask, MaskMode::Alpha, translate(1))
+                .is_none()
+        );
+        assert_eq!(
+            renderer.lookup_cached_mask(&mask, MaskMode::Alpha, translate(0)),
+            Some(first)
+        );
     }
 
     #[test]
@@ -1168,14 +1286,11 @@ mod tests {
         let mut renderer = VelloCpuRenderer::new(32, 32);
         Painter::new(&mut renderer)
             .glyphs(&font, Color::BLACK)
-            .draw(
-                &Style::Fill(Fill::NonZero),
-                [imaging::record::Glyph {
-                    id: u32::MAX,
-                    x: 0.0,
-                    y: 0.0,
-                }],
-            );
+            .fill_glyphs([imaging::record::Glyph {
+                id: u32::MAX,
+                x: 0.0,
+                y: 0.0,
+            }]);
         assert!(matches!(
             renderer.finish(),
             Err(Error::Internal("glyph rendering failed"))

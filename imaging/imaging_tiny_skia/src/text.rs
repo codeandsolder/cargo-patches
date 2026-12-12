@@ -9,7 +9,7 @@ use super::geometry::{
     affine_scale_components, f32_to_i32, f64_to_f32, integer_translation, rect_to_int_rect,
 };
 use super::layers::{Layer, apply_alpha_mask_from_pixmap, clone_pixmap_region};
-use super::pixels::LayerPixmap;
+use super::pixels::{LayerPixmap, mul_div_255};
 use super::renderer::{CacheColor, RendererCaches};
 use crate::FxHashMap;
 use alloc::sync::Arc;
@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "libm")]
 #[allow(unused_imports, reason = "std provides inherent float methods")]
 use core_maths::CoreFloat as _;
-use imaging::GlyphRunRef;
+use imaging::{GlyphRunRef, GlyphStyle};
 use kurbo::{Affine, BezPath, Join, Point, Rect, Vec2};
 use peniko::Color;
 use peniko::kurbo::{PathEl, Size};
@@ -30,11 +30,12 @@ use swash::zeno::Format;
 use tiny_skia::{FillRule, FilterQuality, Pixmap};
 
 /// Identifies a rasterized glyph by font face, glyph ID, size, subpixel position,
-/// hinting, and synthetic style.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// hinting, variation coordinates, and synthetic style.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct GlyphCacheKey {
     font_blob_id: u64,
     font_index: u32,
+    normalized_coords: Option<Arc<[i16]>>,
     glyph_id: u16,
     font_size_bits: u32,
     pub(super) x_bin: u8,
@@ -48,6 +49,7 @@ pub(super) struct GlyphCacheKey {
 pub(super) struct GlyphKeyInput {
     pub(super) font_blob_id: u64,
     pub(super) font_index: u32,
+    pub(super) normalized_coords: Option<Arc<[i16]>>,
     pub(super) glyph_id: u16,
     pub(super) font_size: f32,
     pub(super) x: f32,
@@ -89,6 +91,7 @@ impl GlyphCacheKey {
             Self {
                 font_blob_id: input.font_blob_id,
                 font_index: input.font_index,
+                normalized_coords: input.normalized_coords,
                 glyph_id: input.glyph_id,
                 font_size_bits,
                 x_bin,
@@ -115,7 +118,6 @@ struct GlyphRasterRequest<'a> {
     font_ref: FontRef<'a>,
     font_size: f32,
     hint: bool,
-    normalized_coords: &'a [i16],
     embolden: Vec2,
     skew: Option<f32>,
     offset_x: f32,
@@ -127,7 +129,10 @@ fn cache_glyph(caches: &mut RendererCaches, request: GlyphRasterRequest<'_>) -> 
     #[cfg(feature = "std")]
     let now = Instant::now();
 
-    if let Some(entry) = caches.glyph_cache.get_mut(&(request.cache_key, c.to_u32())) {
+    if let Some(entry) = caches
+        .glyph_cache
+        .get_mut(&(request.cache_key.clone(), c.to_u32()))
+    {
         entry.cache_color = request.cache_color;
         #[cfg(feature = "std")]
         {
@@ -148,11 +153,8 @@ fn cache_glyph(caches: &mut RendererCaches, request: GlyphRasterRequest<'_>) -> 
 
 // Swash's faux bold shifts contours and uses a different strength convention.
 // Expand with Kurbo instead, matching the Vello adapters before rasterization.
-fn raster_emboldened_outline(
-    outline: &swash::scale::outline::Outline,
-    request: &GlyphRasterRequest<'_>,
-) -> swash::scale::image::Image {
-    use swash::zeno::{Command, Origin, PathData as _};
+fn outline_path(outline: &swash::scale::outline::Outline, embolden: Vec2) -> BezPath {
+    use swash::zeno::{Command, PathData as _};
     let point = |p: swash::zeno::Point| Point::new(f64::from(p.x), f64::from(p.y));
     let path: BezPath = outline
         .path()
@@ -165,13 +167,24 @@ fn raster_emboldened_outline(
             Command::Close => PathEl::ClosePath,
         })
         .collect();
-    let expanded = kurbo::expand_path(
+    if embolden == Vec2::ZERO {
+        return path;
+    }
+    kurbo::expand_path(
         &path,
-        kurbo::Diagonal2::new(request.embolden.x, request.embolden.y),
+        kurbo::Diagonal2::new(embolden.x, embolden.y),
         Join::Miter,
         4.0,
         0.1,
-    );
+    )
+}
+
+fn raster_emboldened_outline(
+    outline: &swash::scale::outline::Outline,
+    request: &GlyphRasterRequest<'_>,
+) -> swash::scale::image::Image {
+    use swash::zeno::{Command, Origin};
+    let expanded = outline_path(outline, request.embolden);
     let point = |p: Point| swash::zeno::Point::new(f64_to_f32(p.x), f64_to_f32(p.y));
     let commands: Vec<_> = expanded
         .elements()
@@ -222,7 +235,13 @@ fn cache_glyph_miss(
         .builder(request.font_ref)
         .size(request.font_size)
         .hint(request.hint)
-        .normalized_coords(request.normalized_coords)
+        .normalized_coords(
+            request
+                .cache_key
+                .normalized_coords
+                .as_deref()
+                .unwrap_or_default(),
+        )
         .build();
 
     let sources: &[Source] = if request.embolden == Vec2::ZERO {
@@ -276,7 +295,7 @@ fn cache_glyph_miss(
                     let dst_row = (row_idx + pad_usize) * padded_width + pad_usize;
                     for (col_idx, &alpha) in row.iter().enumerate() {
                         pixels[dst_row + col_idx] =
-                            tiny_skia::Color::from_rgba8(c.r, c.g, c.b, alpha)
+                            tiny_skia::Color::from_rgba8(c.r, c.g, c.b, mul_div_255(c.a, alpha))
                                 .premultiply()
                                 .to_color_u8();
                     }
@@ -435,6 +454,8 @@ fn draw_solid_color_glyphs_into_layer<'a>(
     let scaled_font_size = run.font_size * f64_to_f32(outline_scale);
     let embolden = run.font_embolden * outline_scale;
 
+    // Share one coordinate slice across the run. The default instance needs no allocation.
+    let coords = (!run.normalized_coords.is_empty()).then(|| Arc::from(run.normalized_coords));
     for glyph in glyphs {
         let glyph_x = f64_to_f32(raster_origin.x + glyph.x as f64 * effective_raster_scale);
         let glyph_y = f64_to_f32(raster_origin.y + glyph.y as f64 * effective_raster_scale);
@@ -442,14 +463,45 @@ fn draw_solid_color_glyphs_into_layer<'a>(
             Ok(value) => value,
             Err(_) => continue,
         };
+        if (!run.anti_aliasing.is_enabled() || matches!(run.style, GlyphStyle::Stroke(_)))
+            && let Some(outline) = caches
+                .scale_context
+                .builder(font_ref)
+                .size(run.font_size)
+                .hint(run.pixel_snap.hints())
+                .normalized_coords(run.normalized_coords)
+                .build()
+                .scale_outline(glyph_id)
+        {
+            // Swash outlines are y-up. Stroke in run space so a glyph-local
+            // transform changes the outline but leaves the pen width alone.
+            let position = origin + Vec2::new(f64::from(glyph.x), f64::from(glyph.y));
+            let path = Affine::translate(position.to_vec2())
+                * run.glyph_transform.unwrap_or(Affine::IDENTITY)
+                * Affine::FLIP_Y
+                * outline_path(&outline, run.font_embolden);
+            let coverage = match run.style {
+                GlyphStyle::Fill => path,
+                GlyphStyle::Stroke(stroke) => {
+                    kurbo::stroke(path.iter(), stroke, &kurbo::StrokeOpts::default(), 0.1)
+                }
+            };
+            let previous = (layer.transform, layer.anti_alias);
+            layer.transform = text_transform;
+            layer.anti_alias = run.anti_aliasing.is_enabled();
+            layer.fill(&coverage, brush_color);
+            (layer.transform, layer.anti_alias) = previous;
+            continue;
+        }
         let (cache_key, new_x, new_y) = GlyphCacheKey::new(GlyphKeyInput {
             font_blob_id,
             font_index: font.index,
+            normalized_coords: coords.clone(),
             glyph_id,
             font_size: scaled_font_size,
             x: glyph_x,
             y: glyph_y,
-            hint: run.hint,
+            hint: run.pixel_snap.hints(),
             embolden,
             skew,
         });
@@ -458,16 +510,15 @@ fn draw_solid_color_glyphs_into_layer<'a>(
             caches,
             GlyphRasterRequest {
                 cache_color,
-                cache_key,
                 color: brush_color,
                 font_ref,
                 font_size: scaled_font_size,
-                hint: run.hint,
-                normalized_coords: run.normalized_coords,
+                hint: run.pixel_snap.hints(),
                 embolden,
                 skew,
                 offset_x: new_x + f32::from(cache_key.x_bin) / 8.0,
                 offset_y: new_y + f32::from(cache_key.y_bin) / 8.0,
+                cache_key,
             },
         );
 
@@ -478,6 +529,20 @@ fn draw_solid_color_glyphs_into_layer<'a>(
                 draw_x / f64_to_f32(glyph_scale_x)
             } else {
                 draw_x
+            };
+            // Apply transforms outside the rasterizer's scale/skew subset
+            // around the positioned glyph, including bitmap-only glyphs.
+            let draw_transform = match (run.glyph_transform, glyph_transform) {
+                (Some(local), None) if effective_raster_scale > 0.0 => {
+                    let anchor = Vec2::new(f64::from(glyph_x), f64::from(glyph_y));
+                    draw_transform
+                        * Affine::translate(anchor)
+                        * Affine::scale(effective_raster_scale)
+                        * local
+                        * Affine::scale(1.0 / effective_raster_scale)
+                        * Affine::translate(-anchor)
+                }
+                _ => draw_transform,
             };
             let quality = if integer_translation(
                 draw_transform,
@@ -598,7 +663,12 @@ pub(super) fn draw_glyphs_into_layer<'a>(
     run: &GlyphRunRef<'a>,
     glyphs: impl Iterator<Item = imaging::record::Glyph> + 'a,
 ) {
-    let glyphs: Vec<_> = glyphs.collect();
+    let glyphs: Vec<_> = glyphs
+        .map(|mut glyph| {
+            glyph.y = run.baseline_y(glyph.y);
+            glyph
+        })
+        .collect();
     if glyphs.is_empty() {
         return;
     }

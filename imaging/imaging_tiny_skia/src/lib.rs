@@ -16,11 +16,16 @@
 //! disable default features and enable `libm`.
 //!
 //! The default `std` feature enables filter graphs, evaluated in filter-local coordinates.
-//! Graphs return [`Error::UnsupportedFilter`] for clips crossing a filtered group boundary,
-//! morphology with only one zero radius, or tiling whose source bounds cannot be determined.
+//! Graphs return [`Error::UnsupportedFilter`] for morphology with only one zero radius
+//! or tiling whose source bounds cannot be determined.
 //! Convolution with duplicate or wrap edges requires its output inside the input bounds.
 //! Linear filter chains use destination coordinates. A chain that requires a rotated
 //! anisotropic or sheared blur kernel returns [`Error::UnsupportedFilter`].
+//!
+//! Backdrop chains filter a copy of the immediate parent before the foreground is
+//! composited. They support offsets, floods, blurs with transparent edges and drop
+//! shadows on both `std` and `libm`. Unsupported kernels, edge modes and color
+//! matrices return [`Error::UnsupportedBackdropFilter`].
 
 #![deny(unsafe_code)]
 #![no_std]
@@ -56,6 +61,10 @@ pub enum Error {
     UnsupportedExternalImage,
     /// The filter graph or transformed filter kernel is unsupported.
     UnsupportedFilter,
+    /// The tile exceeded the raster budget or its contents could not be rendered.
+    Pattern(imaging::render::ImageRendererError),
+    /// The requested backdrop filters cannot be rendered.
+    UnsupportedBackdropFilter,
     /// An internal invariant was violated.
     Internal(&'static str),
 }
@@ -73,7 +82,11 @@ impl core::fmt::Display for Error {
             Self::UnsupportedExternalImage => {
                 core::fmt::Display::fmt(&RenderUnsupportedError::ExternalImage, f)
             }
+            Self::Pattern(err) => write!(f, "cannot render pattern tile: {err}"),
             Self::UnsupportedFilter => core::fmt::Display::fmt(&RenderUnsupportedError::Filter, f),
+            Self::UnsupportedBackdropFilter => {
+                core::fmt::Display::fmt(&RenderUnsupportedError::BackdropFilter, f)
+            }
             Self::Internal(message) => write!(f, "tiny-skia renderer error: {message}"),
         }
     }
@@ -83,6 +96,7 @@ impl core::error::Error for Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::InvalidSource(error) => Some(error),
+            Self::Pattern(error) => Some(error),
             _ => None,
         }
     }

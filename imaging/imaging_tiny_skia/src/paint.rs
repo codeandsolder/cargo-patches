@@ -49,8 +49,12 @@ impl Layer<'_> {
             return false;
         }
 
-        let Some(device_rect) = rect_to_int_rect(self.device_transform().transform_rect_bbox(rect))
-        else {
+        let device = self.device_transform().transform_rect_bbox(rect);
+        // Fractional edges need the rasterizer's coverage rule.
+        if device != device.round() {
+            return false;
+        }
+        let Some(device_rect) = rect_to_int_rect(device) else {
             return false;
         };
 
@@ -194,7 +198,8 @@ impl Layer<'_> {
         let stroke = kurbo_stroke_to_tiny_stroke(stroke);
         self.materialize_simple_clip_mask();
         let clip_mask = self.clip.is_some().then_some(&self.mask);
-        let paint = try_ret!(brush_to_paint(brush, brush_transform, opacity, blend_mode));
+        let mut paint = try_ret!(brush_to_paint(brush, brush_transform, opacity, blend_mode));
+        paint.anti_alias = self.anti_alias;
         self.pixmap
             .stroke_path(&path, &paint, &stroke, self.skia_transform(), clip_mask);
     }
@@ -253,9 +258,13 @@ impl Layer<'_> {
             return;
         }
 
-        let paint = try_ret!(brush_to_paint(brush, brush_transform, opacity, blend_mode));
+        let mut paint = try_ret!(brush_to_paint(brush, brush_transform, opacity, blend_mode));
+        paint.anti_alias = self.anti_alias;
         self.mark_drawn_rect_inflated(shape.bounding_box(), self.transform, 2.0);
-        if let Some(rect) = shape.as_rect() {
+        // The native aliased rectangle shortcut truncates fractional edges.
+        if self.anti_alias
+            && let Some(rect) = shape.as_rect()
+        {
             if !self.try_fill_rect_with_paint_fast(rect, &paint) {
                 let rect = try_ret!(to_skia_rect(rect));
                 self.materialize_simple_clip_mask();
@@ -274,12 +283,22 @@ impl Layer<'_> {
 }
 
 impl<'renderer, 'target> TinySkiaRender<'renderer, 'target> {
-    fn brush_to_owned(&mut self, brush: imaging::BrushRef<'_>) -> Option<peniko::Brush> {
-        let Some(brush) = brush.as_raster() else {
+    fn brush_to_owned(
+        &mut self,
+        brush: imaging::BrushRef<'_>,
+        transform: Affine,
+        brush_transform: &mut Option<Affine>,
+    ) -> Option<peniko::Brush> {
+        if matches!(brush, imaging::BrushRef::Image(image) if image.as_raster().is_none()) {
             self.error = Some(Error::UnsupportedExternalImage);
             return None;
-        };
-        Some(brush.to_owned())
+        }
+        self.brushes
+            .resolve(brush, transform, brush_transform, |_, _| {
+                crate::TinySkiaRenderer::new()
+            })
+            .map_err(|error| self.error = Some(Error::Pattern(error)))
+            .ok()
     }
 
     fn try_fill_cached_image_rect(
@@ -571,6 +590,50 @@ impl<'renderer, 'target> TinySkiaRender<'renderer, 'target> {
     }
 }
 
+fn device_filters(filters: &[Filter], transform: Affine) -> Option<Vec<Filter>> {
+    let supports_blur = |sx, sy| {
+        // The box blur's window widths must fit in i32.
+        let max_sigma = f64::from(i32::MAX - 2) / 2.0;
+        [sx, sy].into_iter().all(|sigma| {
+            (0.0..=max_sigma).contains(&sigma)
+                && (sigma == 0.0 || gaussian_box_radii(f64_to_f32(sigma)).is_some())
+        })
+    };
+    let supports_offset = |dx: f64, dy: f64| {
+        [dx.round(), dy.round()]
+            .into_iter()
+            .all(|value| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value))
+    };
+    filters
+        .iter()
+        .copied()
+        .map(|filter| {
+            let filter = filter.in_device_space(transform)?;
+            let supported = match filter {
+                Filter::Blur {
+                    std_deviation_x,
+                    std_deviation_y,
+                    edge_mode,
+                } => {
+                    edge_mode == imaging::filter::EdgeMode::None
+                        && supports_blur(std_deviation_x, std_deviation_y)
+                }
+                Filter::DropShadow {
+                    dx,
+                    dy,
+                    std_deviation_x,
+                    std_deviation_y,
+                    ..
+                } => supports_blur(std_deviation_x, std_deviation_y) && supports_offset(dx, dy),
+                Filter::Offset { dx, dy } => supports_offset(dx, dy),
+                Filter::Flood { .. } => true,
+                Filter::ColorMatrix { .. } => false,
+            };
+            supported.then_some(filter)
+        })
+        .collect::<Option<Vec<_>>>()
+}
+
 impl PaintSink for TinySkiaRender<'_, '_> {
     fn push_clip(&mut self, clip: ClipRef<'_>) {
         #[cfg(feature = "std")]
@@ -608,7 +671,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         }
     }
 
-    fn push_group(&mut self, group: GroupRef<'_>) {
+    fn push_group(&mut self, mut group: GroupRef<'_>) {
         #[cfg(feature = "std")]
         if let Some(active) = &mut self.graph_group {
             PaintSink::push_group(&mut active.content, group);
@@ -622,6 +685,33 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         if self.discarding_group() {
             self.group_frames.push(GroupFrame::Empty);
             return;
+        }
+        if !group.backdrop_filters.is_empty() {
+            let Some(filters) = device_filters(group.backdrop_filters, group.filter_transform)
+            else {
+                self.error.get_or_insert(Error::UnsupportedBackdropFilter);
+                self.group_frames.push(GroupFrame::Empty);
+                return;
+            };
+            let Some(clip) = self.group_clip_path(group.clip.take()) else {
+                self.group_frames.push(GroupFrame::Empty);
+                return;
+            };
+            let mask = self.pending_group_mask(group.mask.take());
+            let composite = core::mem::take(&mut group.composite);
+            match self.build_backdrop_layer(composite, &filters, mask, clip) {
+                Ok(layer) => {
+                    // The ordinary foreground group draws into this filtered copy.
+                    // Its own filters and blends still see an isolated transparent source.
+                    self.layers.push(layer);
+                    self.group_frames.push(GroupFrame::Backdrop);
+                }
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    self.group_frames.push(GroupFrame::Empty);
+                    return;
+                }
+            }
         }
         let filters = match group.filters {
             FilterEffectsRef::Chain(filters) => filters,
@@ -650,48 +740,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
             }
         };
 
-        let supports_blur = |sx, sy| {
-            // The box blur's window widths must fit in i32.
-            let max_sigma = f64::from(i32::MAX - 2) / 2.0;
-            [sx, sy].into_iter().all(|sigma| {
-                (0.0..=max_sigma).contains(&sigma)
-                    && (sigma == 0.0 || gaussian_box_radii(f64_to_f32(sigma)).is_some())
-            })
-        };
-        let supports_offset = |dx: f64, dy: f64| {
-            [dx.round(), dy.round()]
-                .into_iter()
-                .all(|value| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value))
-        };
-        let filters = filters
-            .iter()
-            .copied()
-            .map(|filter| {
-                let filter = filter.in_device_space(group.filter_transform)?;
-                let supported = match filter {
-                    Filter::Blur {
-                        std_deviation_x,
-                        std_deviation_y,
-                        edge_mode,
-                    } => {
-                        edge_mode == imaging::filter::EdgeMode::None
-                            && supports_blur(std_deviation_x, std_deviation_y)
-                    }
-                    Filter::DropShadow {
-                        dx,
-                        dy,
-                        std_deviation_x,
-                        std_deviation_y,
-                        ..
-                    } => supports_blur(std_deviation_x, std_deviation_y) && supports_offset(dx, dy),
-                    Filter::Offset { dx, dy } => supports_offset(dx, dy),
-                    Filter::Flood { .. } => true,
-                    Filter::ColorMatrix { .. } => false,
-                };
-                supported.then_some(filter)
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(filters) = filters else {
+        let Some(filters) = device_filters(filters, group.filter_transform) else {
             self.error = Some(Error::UnsupportedFilter);
             self.group_frames.push(GroupFrame::Empty);
             return;
@@ -714,33 +763,29 @@ impl PaintSink for TinySkiaRender<'_, '_> {
     fn pop_group(&mut self) {
         #[cfg(feature = "std")]
         if let Some(active) = &mut self.graph_group {
-            if active.depth == 0 {
-                let active = self.graph_group.take().expect("checked graph group");
-                if let Err(error) = self.finish_graph_group(active) {
-                    self.error.get_or_insert(error);
-                }
-            } else {
+            if active.depth != 0 {
                 active.content.pop_group();
                 active.depth -= 1;
+                return;
             }
+            let active = self.graph_group.take().expect("checked graph group");
+            if let Err(error) = self.finish_graph_group(active) {
+                self.error.get_or_insert(error);
+            }
+            self.finish_backdrop();
             return;
         }
         let Some(frame) = self.group_frames.pop() else {
             return;
         };
-        match frame {
-            GroupFrame::Empty => {}
-            GroupFrame::Isolated => {
-                if self.layers.len() <= 1 {
-                    return;
-                }
-                let child = self.layers.pop().expect("checked layer depth");
-                self.finish_popped_group(child);
-            }
+        if frame == GroupFrame::Isolated {
+            let child = self.layers.pop().expect("isolated foreground");
+            self.finish_popped_group(child);
         }
+        self.finish_backdrop();
     }
 
-    fn fill(&mut self, draw: FillRef<'_>) {
+    fn fill(&mut self, mut draw: FillRef<'_>) {
         #[cfg(feature = "std")]
         if let Some(group) = &mut self.graph_group {
             group.content.fill(draw);
@@ -750,7 +795,9 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         if self.discarding_group() {
             return;
         }
-        let Some(brush) = self.brush_to_owned(draw.brush) else {
+        let Some(brush) =
+            self.brush_to_owned(draw.brush, draw.transform, &mut draw.brush_transform)
+        else {
             return;
         };
         if let peniko::Brush::Image(image) = &brush {
@@ -759,6 +806,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
                 return;
             };
             if let imaging::GeometryRef::Rect(rect) = draw.shape
+                && draw.anti_aliasing.is_enabled()
                 && self.try_fill_cached_image_rect(image, rect, &draw)
             {
                 return;
@@ -768,6 +816,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
                 determine_blend_strategy(&draw.composite.blend)
             {
                 let layer = self.current_layer_mut();
+                layer.anti_alias = draw.anti_aliasing.is_enabled();
                 layer.transform = draw.transform;
                 Self::fill_image_geometry_with_mode(
                     layer,
@@ -786,6 +835,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
             else {
                 return;
             };
+            child.anti_alias = draw.anti_aliasing.is_enabled();
             Self::fill_image_geometry_with_mode(
                 &mut child,
                 &draw.shape,
@@ -805,6 +855,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
             determine_blend_strategy(&draw.composite.blend)
         {
             let layer = self.current_layer_mut();
+            layer.anti_alias = draw.anti_aliasing.is_enabled();
             layer.transform = draw.transform;
             Self::fill_geometry_with_mode(
                 layer,
@@ -821,12 +872,13 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         let transform = draw.transform;
         let brush_transform = draw.brush_transform;
         self.draw_with_composite(draw.composite, |layer| {
+            layer.anti_alias = draw.anti_aliasing.is_enabled();
             layer.transform = transform;
             Self::fill_geometry(layer, &draw.shape, fill_rule, &brush, brush_transform);
         });
     }
 
-    fn stroke(&mut self, draw: StrokeRef<'_>) {
+    fn stroke(&mut self, mut draw: StrokeRef<'_>) {
         #[cfg(feature = "std")]
         if let Some(group) = &mut self.graph_group {
             group.content.stroke(draw);
@@ -835,7 +887,25 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         if self.discarding_group() {
             return;
         }
-        let Some(brush) = self.brush_to_owned(draw.brush) else {
+        // The native stroke has a single cap for both ends.
+        if draw.stroke.start_cap != draw.stroke.end_cap {
+            let outline = kurbo::stroke(
+                draw.shape.to_path(0.1).iter(),
+                draw.stroke,
+                &kurbo::StrokeOpts::default(),
+                0.1,
+            );
+            let fill = FillRef::new(outline, draw.brush)
+                .anti_aliasing(draw.anti_aliasing)
+                .transform(draw.transform)
+                .brush_transform(draw.brush_transform)
+                .composite(draw.composite);
+            self.fill(fill);
+            return;
+        }
+        let Some(brush) =
+            self.brush_to_owned(draw.brush, draw.transform, &mut draw.brush_transform)
+        else {
             return;
         };
         if let peniko::Brush::Image(image) = &brush {
@@ -847,6 +917,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
                 determine_blend_strategy(&draw.composite.blend)
             {
                 let layer = self.current_layer_mut();
+                layer.anti_alias = draw.anti_aliasing.is_enabled();
                 layer.transform = draw.transform;
                 Self::stroke_image_geometry_with_mode(
                     layer,
@@ -865,6 +936,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
             else {
                 return;
             };
+            child.anti_alias = draw.anti_aliasing.is_enabled();
             Self::stroke_image_geometry_with_mode(
                 &mut child,
                 &draw.shape,
@@ -884,6 +956,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
             determine_blend_strategy(&draw.composite.blend)
         {
             let layer = self.current_layer_mut();
+            layer.anti_alias = draw.anti_aliasing.is_enabled();
             layer.transform = draw.transform;
             Self::stroke_geometry_with_mode(
                 layer,
@@ -900,6 +973,7 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         let transform = draw.transform;
         let brush_transform = draw.brush_transform;
         self.draw_with_composite(draw.composite, |layer| {
+            layer.anti_alias = draw.anti_aliasing.is_enabled();
             layer.transform = transform;
             Self::stroke_geometry(layer, &draw.shape, &brush, draw.stroke, brush_transform);
         });
@@ -917,6 +991,17 @@ impl PaintSink for TinySkiaRender<'_, '_> {
         }
         if self.discarding_group() {
             return;
+        }
+        let tile;
+        let mut draw = draw;
+        if let imaging::BrushRef::Pattern(_) = draw.brush {
+            let Some(brush) =
+                self.brush_to_owned(draw.brush, draw.transform, &mut draw.brush_transform)
+            else {
+                return;
+            };
+            tile = brush;
+            draw.brush = (&tile).into();
         }
         if draw.brush.as_raster().is_none() {
             self.error = Some(Error::UnsupportedExternalImage);

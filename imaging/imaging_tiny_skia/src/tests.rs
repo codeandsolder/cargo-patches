@@ -282,6 +282,47 @@ fn groups_clipped_beyond_the_surface_keep_their_destination_origin() {
 }
 
 #[test]
+fn backdrop_filters_work_inside_alpha_masks() {
+    let mut scene = Scene::new();
+    let mask = Painter::<Scene>::record_mask(MaskMode::Alpha, |p| {
+        p.fill_rect(Rect::new(1., 0., 3., 8.), Color::WHITE);
+        p.with_group(
+            GroupRef::new().with_backdrop_filters(&[Filter::offset(4., 0.)]),
+            |_| {},
+        );
+    });
+    Painter::new(&mut scene).with_group(GroupRef::new().with_mask(mask.as_ref()), |p| {
+        p.fill_rect(Rect::new(0., 0., 8., 8.), Color::WHITE);
+    });
+    let image = TinySkiaRenderer::new().render_scene(&scene, 8, 8).unwrap();
+    let row = &image.data[4 * 8 * 4..];
+    for x in 0..8 {
+        let expected = if matches!(x, 1 | 2 | 5 | 6) { 255 } else { 0 };
+        assert_eq!(row[x * 4 + 3], expected, "mask coverage at x={x}");
+    }
+}
+
+#[test]
+fn reports_unsupported_backdrop_filters_in_mask_scenes() {
+    let mut scene = Scene::new();
+    let mask = Painter::<Scene>::record_mask(MaskMode::Alpha, |p| {
+        p.with_group(
+            GroupRef::new().with_backdrop_filters(&[Filter::ColorMatrix {
+                coefficients: [0.; 20],
+            }]),
+            |_| {},
+        );
+    });
+    Painter::new(&mut scene).with_group(GroupRef::new().with_mask(mask.as_ref()), |p| {
+        p.fill_rect(Rect::new(0.0, 0.0, 8.0, 8.0), Color::WHITE);
+    });
+    assert!(matches!(
+        TinySkiaRenderer::new().render_scene(&scene, 8, 8),
+        Err(Error::UnsupportedBackdropFilter)
+    ));
+}
+
+#[test]
 fn unrepresentable_filter_transform_returns_unsupported_and_recovers() {
     let mut scene = Scene::new();
     Painter::new(&mut scene).with_group(
@@ -318,6 +359,7 @@ fn make_layer(width: u32, height: u32) -> Layer<'static> {
         draw_bounds: None,
         mask: Mask::new(width, height).expect("failed to create mask"),
         mask_valid: false,
+        anti_alias: true,
         transform: Affine::IDENTITY,
         blend_mode: Mix::Normal.into(),
         alpha: 1.0,
@@ -756,6 +798,7 @@ fn glyph_cache_key_preserves_subpixel_bins() {
     let (cache_key, x, y) = GlyphCacheKey::new(GlyphKeyInput {
         font_blob_id: 1,
         font_index: 0,
+        normalized_coords: None,
         glyph_id: 7,
         font_size: 13.0,
         x: 12.2,

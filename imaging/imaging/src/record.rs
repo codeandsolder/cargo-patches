@@ -6,6 +6,10 @@
 //! This module contains the retained representation for imaging command streams. Use [`Scene`] when
 //! you need an owned semantic recording you can retain, validate, and replay.
 
+mod bounds;
+
+pub use bounds::{PaintBounds, PaintBoundsEstimate};
+
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::validation::ValidationError;
@@ -15,11 +19,12 @@ pub use crate::validation::ValidationError as ValidateError;
 
 use crate::Brush;
 use kurbo::{Affine, BezPath, Rect, RoundedRect, Shape as _, Stroke, Vec2};
-use peniko::{Fill, FontData, Style};
+use peniko::{Fill, FontData};
 
 use crate::{
-    BlurredRoundedRect, ClipRef, Composite, ContextKindRef, ContextRef, ContextValueRef, FillRef,
-    GlyphRunRef, GroupRef, MaskMode, NormalizedCoord, PaintSink, SourceLocationRef, StrokeRef,
+    AntiAliasing, BlurredRoundedRect, ClipRef, Composite, ContextKindRef, ContextRef,
+    ContextValueRef, FillRef, GlyphPixelSnap, GlyphRunRef, GlyphStyle, GroupRef, MaskMode,
+    NormalizedCoord, PaintSink, SourceLocationRef, StrokeRef,
     filter::{FilterEffects, FilterPrimitiveKind},
 };
 
@@ -348,18 +353,21 @@ impl AppliedMask {
 
 /// Parameters for an isolated group.
 ///
-/// The group renders its content in isolation, applies its filters, then applies
-/// the mask and isolated clip. Group opacity and blending apply once to that result when it
-/// is composited into its parent using [`Group::composite`].
+/// The group filters its isolated content, then draws it over any filtered backdrop.
+/// The mask and isolated clip apply to the combined result before compositing into the
+/// parent using [`Group::composite`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     /// Optional isolated clip applied to the group result.
     pub clip: Option<Clip>,
     /// Optional retained mask applied to the group result before compositing.
     pub mask: Option<AppliedMask>,
-    /// Filters applied before the mask, isolated clip, and compositing.
+    /// Filters applied only to the isolated foreground content.
     pub filters: FilterEffects,
-    /// Maps filter user-space coordinates to the destination coordinate system.
+    /// Filters applied to parent-layer pixels at the start of this group.
+    /// See [`GroupRef::with_backdrop_filters`] for sampling and clipping behavior.
+    pub backdrop_filters: Vec<crate::Filter>,
+    /// Maps foreground and backdrop filter coordinates to the destination.
     ///
     /// Defaults to identity. Transformed replay prefixes this transform along with the content.
     /// Filter geometry and any embedded filter scenes stay in filter-local coordinates.
@@ -375,6 +383,7 @@ impl Default for Group {
             clip: None,
             mask: None,
             filters: FilterEffects::default(),
+            backdrop_filters: Vec::new(),
             filter_transform: Affine::IDENTITY,
             composite: Composite::default(),
         }
@@ -408,8 +417,10 @@ pub struct GlyphRun {
     pub glyph_transform: Option<Affine>,
     /// Optional brush-space transform applied after the global run transform.
     ///
-    /// This affects transformed brushes such as gradients and images; solid colors ignore it.
+    /// This affects gradients, images and patterns. Solid colors ignore it.
     pub brush_transform: Option<Affine>,
+    /// Edge coverage for this draw.
+    pub anti_aliasing: AntiAliasing,
     /// Font size in pixels per em.
     pub font_size: f32,
     /// Outward expansion of glyph outlines along each glyph-local axis, in font-size pixels.
@@ -417,12 +428,12 @@ pub struct GlyphRun {
     /// Components must be finite and nonnegative. Expansion precedes the glyph and run
     /// transforms; zero leaves that axis unchanged. Bitmap and color glyphs are unaffected.
     pub font_embolden: Vec2,
-    /// Whether glyph hinting is enabled.
-    pub hint: bool,
+    /// Vertical pixel alignment and outline hinting.
+    pub pixel_snap: GlyphPixelSnap,
     /// Normalized variation coordinates for variable fonts.
     pub normalized_coords: Vec<NormalizedCoord>,
     /// Fill or stroke style for the glyphs.
-    pub style: Style,
+    pub style: GlyphStyle,
     /// Positioned glyphs in the run.
     pub glyphs: Vec<Glyph>,
     /// Brush used for the run.
@@ -440,11 +451,12 @@ impl GlyphRun {
             transform: Affine::IDENTITY,
             glyph_transform: None,
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             font_size: 16.0,
             font_embolden: Vec2::ZERO,
-            hint: false,
+            pixel_snap: GlyphPixelSnap::None,
             normalized_coords: Vec::new(),
-            style: Style::Fill(Fill::NonZero),
+            style: GlyphStyle::Fill,
             glyphs: Vec::new(),
             brush: Brush::Solid(peniko::Color::BLACK),
             composite: Composite::default(),
@@ -466,8 +478,10 @@ pub enum Draw {
         fill_rule: Fill,
         /// Brush used by this draw.
         brush: Brush,
-        /// Optional brush-space transform (for gradients/images).
+        /// Optional brush-space transform for gradients, images and patterns.
         brush_transform: Option<Affine>,
+        /// Edge coverage for this draw.
+        anti_aliasing: AntiAliasing,
         /// Geometry to fill.
         shape: Geometry,
         /// Per-draw compositing.
@@ -481,8 +495,10 @@ pub enum Draw {
         stroke: Stroke,
         /// Brush used by this draw.
         brush: Brush,
-        /// Optional brush-space transform (for gradients/images).
+        /// Optional brush-space transform for gradients, images and patterns.
         brush_transform: Option<Affine>,
+        /// Edge coverage for this draw.
+        anti_aliasing: AntiAliasing,
         /// Geometry to stroke.
         shape: Geometry,
         /// Per-draw compositing.
@@ -492,6 +508,18 @@ pub enum Draw {
     GlyphRun(GlyphRun),
     /// Draw a solid-color rounded rectangle blurred with a gaussian filter.
     BlurredRoundedRect(BlurredRoundedRect),
+}
+
+impl Draw {
+    /// The brush used by this operation. A blurred rounded rectangle carries its own color.
+    #[must_use]
+    pub fn brush(&self) -> Option<&Brush> {
+        match self {
+            Self::Fill { brush, .. } | Self::Stroke { brush, .. } => Some(brush),
+            Self::GlyphRun(run) => Some(&run.brush),
+            Self::BlurredRoundedRect(_) => None,
+        }
+    }
 }
 
 /// A single command in a [`Scene`].
@@ -531,28 +559,19 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Whether this recording, a retained mask, or a filter image scene references an external
-    /// image.
+    /// Whether this recording or any pattern, mask or filter image it uses
+    /// references an external image.
     ///
     /// External pixels can change without changing scene equality. Renderers must not reuse
     /// cached rasterizations of such scenes solely because their commands compare equal.
     #[must_use]
     pub fn has_external_images(&self) -> bool {
         self.commands.iter().any(|command| match *command {
-            Command::Draw(id) => {
-                let brush = match self.draw_op(id) {
-                    Draw::Fill { brush, .. } | Draw::Stroke { brush, .. } => brush,
-                    Draw::GlyphRun(run) => &run.brush,
-                    Draw::BlurredRoundedRect(_) => return false,
-                };
-                matches!(
-                    brush,
-                    Brush::Image(crate::ImageBrush {
-                        image: crate::Image::External(_),
-                        ..
-                    })
-                )
-            }
+            Command::Draw(id) => match self.draw_op(id).brush() {
+                Some(Brush::Pattern(pattern)) => pattern.has_external_images(),
+                Some(Brush::Image(image)) => matches!(image.image, crate::Image::External(_)),
+                _ => false,
+            },
             Command::PushGroup(id) => {
                 let group = self.group(id);
                 let mask_has_external_images = group.mask.as_ref().is_some_and(|mask| {
@@ -820,7 +839,7 @@ impl Scene {
     /// Checks commands with [`crate::validation::ValidatingSink`]. Masks and filter image
     /// scenes report errors in the context where they are used. Unused mask definitions are also checked.
     ///
-    /// Context, clip, and group stacks are independent: interleaving them is valid.
+    /// Close clips and groups in reverse order of opening. Contexts nest independently.
     pub fn validate(&self) -> Result<(), ValidationError> {
         crate::validation::validate_scene(self)
     }
@@ -975,6 +994,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
             composite: Composite::default(),
         });
@@ -1022,6 +1042,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
             composite: Composite::default(),
         });
@@ -1031,11 +1052,12 @@ mod tests {
             transform: Affine::IDENTITY,
             glyph_transform: None,
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             font_size: 12.0,
             font_embolden: Vec2::ZERO,
-            hint: false,
+            pixel_snap: GlyphPixelSnap::None,
             normalized_coords: Vec::new(),
-            style: Style::Fill(Fill::NonZero),
+            style: GlyphStyle::Fill,
             glyphs: vec![Glyph {
                 id: 7,
                 x: 0.0,
@@ -1069,6 +1091,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 3.0, 4.0)),
             composite: Composite::default(),
         });
@@ -1085,6 +1108,7 @@ mod tests {
                 fill_rule: Fill::NonZero,
                 brush: Brush::Solid(peniko::Color::WHITE),
                 brush_transform: None,
+                anti_aliasing: AntiAliasing::default(),
                 shape: Geometry::Rect(Rect::new(0.0, 0.0, 3.0, 4.0)),
                 composite: Composite::default(),
             }
@@ -1103,6 +1127,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 3.0, 4.0)),
             composite: Composite::default(),
         });
@@ -1139,9 +1164,30 @@ mod tests {
                 fill_rule: Fill::NonZero,
                 brush: Brush::Solid(peniko::Color::WHITE),
                 brush_transform: None,
+                anti_aliasing: AntiAliasing::default(),
                 shape: Geometry::Rect(Rect::new(0.0, 0.0, 3.0, 4.0)),
                 composite: Composite::default(),
             }
+        );
+    }
+
+    #[test]
+    fn validates_backdrop_filters_and_keeps_empty_foreground_groups() {
+        let mut scene = Scene::new();
+        crate::Painter::new(&mut scene).with_group(
+            GroupRef::new().with_backdrop_filters(&[crate::Filter::blur(1.0)]),
+            |_| {},
+        );
+        assert!(scene.validate().is_ok());
+        assert!(scene.diagnose().is_empty());
+
+        crate::Painter::new(&mut scene).with_group(
+            GroupRef::new().with_backdrop_filters(&[crate::Filter::blur(f64::NAN)]),
+            |_| {},
+        );
+        assert_eq!(
+            scene.validate().unwrap_err().kind,
+            ValidationErrorKind::InvalidFilter
         );
     }
 
@@ -1230,6 +1276,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
             composite: Composite::default(),
         });
@@ -1246,6 +1293,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
             composite: Composite::new(peniko::BlendMode::default(), 2.0),
         });
@@ -1269,6 +1317,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
             composite: Composite::default(),
         });
@@ -1313,6 +1362,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 4.0, 4.0)),
             composite: Composite::default(),
         });
@@ -1350,6 +1400,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 4.0, 4.0)),
             composite: Composite::default(),
         });
@@ -1371,6 +1422,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(peniko::Color::BLACK),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: Geometry::Rect(Rect::new(1.0, 1.0, 3.0, 3.0)),
             composite: Composite::default(),
         });

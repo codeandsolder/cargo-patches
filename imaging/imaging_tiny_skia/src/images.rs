@@ -272,7 +272,16 @@ impl Layer<'_> {
         );
         let composite_transform = transform * local_transform;
 
-        if self.try_draw_pixmap_translate_only(pixmap, 0.0, 0.0, composite_transform, paint.quality)
+        // The translation fast path always draws fully opaque source-over.
+        if paint.opacity == 1.0
+            && paint.blend_mode == TinyBlendMode::SourceOver
+            && self.try_draw_pixmap_translate_only(
+                pixmap,
+                0.0,
+                0.0,
+                composite_transform,
+                paint.quality,
+            )
         {
             return;
         }
@@ -341,7 +350,7 @@ impl Layer<'_> {
         coverage.fill_path(
             &path,
             fill_rule,
-            true,
+            self.anti_alias,
             self.skia_transform()
                 .post_translate(-(x0 as f32), -(y0 as f32)),
         );
@@ -564,6 +573,7 @@ impl Layer<'_> {
         }
 
         let paint = Paint {
+            anti_alias: self.anti_alias,
             shader: Pattern::new(
                 image_pixmap.as_ref(),
                 image_brush_spread_mode(image),
@@ -575,7 +585,10 @@ impl Layer<'_> {
             ..Default::default()
         };
         self.mark_drawn_rect_inflated(shape.bounding_box(), self.transform, 2.0);
-        if let Some(rect) = shape.as_rect() {
+        // The native aliased rectangle shortcut truncates fractional edges.
+        if self.anti_alias
+            && let Some(rect) = shape.as_rect()
+        {
             if !self.try_fill_rect_with_paint_fast(rect, &paint) {
                 let rect = try_ret!(to_skia_rect(rect));
                 self.materialize_simple_clip_mask();
@@ -614,6 +627,7 @@ impl Layer<'_> {
         self.materialize_simple_clip_mask();
         let clip_mask = self.clip.is_some().then_some(&self.mask);
         let paint = Paint {
+            anti_alias: self.anti_alias,
             shader: Pattern::new(
                 image_pixmap.as_ref(),
                 image_brush_spread_mode(image),

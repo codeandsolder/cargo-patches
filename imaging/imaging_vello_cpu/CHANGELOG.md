@@ -14,6 +14,7 @@ The latest release notes for `imaging_vello_cpu` are for [0.0.3](#003-2026-12-01
 
 ### Added
 
+- Render scene patterns as repeating images with up to 4096 pixels per tile axis.
 - `VelloCpuRenderer::reset_and_shrink` clears render state and releases cached resources.
 - `VelloCpuRenderer::new_with_hint_cache_config` controls the number of cached glyph hinting instances.
 
@@ -24,6 +25,10 @@ The latest release notes for `imaging_vello_cpu` are for [0.0.3](#003-2026-12-01
   a specific Vello CPU error. Use `render_scene` in place of `render_scene_with_context`.
 - Updated Vello CPU and Vello Common to 0.5 and Glifo to 0.6.
 - Resizing reuses the render context and glyph resources while clearing cached masks.
+
+### Fixed
+
+- Animated masks now retain at most 16 recently used masks and 16 MiB of coverage per renderer.
 
 ## [0.0.3][] (2026-12-01)
 

@@ -1221,6 +1221,7 @@ version = "0.0.2"
 dependencies = [
  "kurbo",
  "peniko",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
@@ -1288,6 +1289,7 @@ name = "imaging_snapshot_tests"
 version = "0.0.2"
 dependencies = [
  "imaging",
+ "imaging_scene_io",
  "imaging_skia",
  "imaging_tiny_skia",
  "imaging_vello",
@@ -1325,6 +1327,7 @@ name = "imaging_vello"
 version = "0.0.3"
 dependencies = [
  "imaging",
+ "imaging_vello_cpu",
  "imaging_wgpu",
  "kurbo",
  "peniko",
@@ -1351,6 +1354,7 @@ version = "0.0.3"
 dependencies = [
  "glifo",
  "imaging",
+ "imaging_vello_cpu",
  "imaging_wgpu",
  "kurbo",
  "peniko",

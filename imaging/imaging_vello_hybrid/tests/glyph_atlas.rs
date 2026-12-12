@@ -33,10 +33,7 @@ fn immediate_glyph_atlas_reuses_entries_and_preserves_geometry() {
             .glyphs(&font, color)
             .font_size(24.0)
             .transform(transform)
-            .draw(
-                &peniko::Style::Fill(peniko::Fill::NonZero),
-                [imaging::record::Glyph { id, x: 0.0, y: 0.0 }],
-            );
+            .fill_glyphs([imaging::record::Glyph { id, x: 0.0, y: 0.0 }]);
         scene
     };
     let origin = kurbo::Affine::translate((16.0, 40.0));
@@ -166,14 +163,11 @@ fn color_and_bitmap_glyphs_preserve_color_coverage_and_opacity() {
                     alpha,
                     ..Default::default()
                 })
-                .draw(
-                    &peniko::Style::Fill(peniko::Fill::NonZero),
-                    [imaging::record::Glyph {
-                        id: 1,
-                        x: 0.0,
-                        y: 0.0,
-                    }],
-                );
+                .fill_glyphs([imaging::record::Glyph {
+                    id: 1,
+                    x: 0.0,
+                    y: 0.0,
+                }]);
             scene
         };
         let blue = peniko::Brush::Solid(Color::from_rgb8(0, 0, 255));
@@ -272,16 +266,13 @@ fn prewarm_matches_variable_instances_and_canonical_defaults() {
         .glyphs(&font, Color::BLACK)
         .font_size(32.0)
         .normalized_coords(&[0])
-        .hint(false)
+        .pixel_snap(imaging::GlyphPixelSnap::None)
         .transform(kurbo::Affine::translate((8.0, 40.0)))
-        .draw(
-            &peniko::Style::Fill(peniko::Fill::NonZero),
-            [imaging::record::Glyph {
-                id: 1,
-                x: 0.0,
-                y: 0.0,
-            }],
-        );
+        .fill_glyphs([imaging::record::Glyph {
+            id: 1,
+            x: 0.0,
+            y: 0.0,
+        }]);
     ImageRenderer::render_source(&mut renderer, &mut &scene, 64, 64).unwrap();
     let before = renderer.glyph_atlas_stats().unwrap();
     let normal = renderer

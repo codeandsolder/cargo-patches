@@ -4,13 +4,11 @@
 use imaging::filter::EdgeMode;
 use imaging::record;
 use imaging::{
-    BlurredRoundedRect, Composite, ContextKindRef, ContextRef, ContextValueRef, Filter,
+    BlurredRoundedRect, Composite, ContextKindRef, ContextRef, ContextValueRef, Filter, GlyphStyle,
     MaskColorSpace, MaskMode, SourceLocationRef,
 };
 use kurbo::{Affine, BezPath, Rect, RoundedRect, Stroke, Vec2};
-use peniko::{
-    BlendMode, Brush, Color, Fill, Gradient, ImageAlphaType, ImageBrush, ImageFormat, Style,
-};
+use peniko::{BlendMode, Color, Fill, Gradient, ImageAlphaType, ImageBrush, ImageFormat};
 use serde::{Deserialize, Serialize};
 
 mod filter_graph;
@@ -27,7 +25,13 @@ pub(crate) struct FontResourceId {
     pub(crate) index: u32,
 }
 
-pub(crate) type SerializableBrush = Brush<ImageBrush<ResourceId>, Gradient>;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum SerializableBrush {
+    Solid(Color),
+    Gradient(Gradient),
+    Image(ImageBrush<ResourceId>),
+    Pattern { scene: SubsceneId, tile: Rect },
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SceneDocument {
@@ -35,7 +39,7 @@ pub(crate) struct SceneDocument {
     pub(crate) subscenes: Vec<SerializableScene>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct SubsceneId(pub(crate) u32);
 
@@ -167,6 +171,8 @@ pub(crate) struct GroupDto {
     pub(crate) clip: Option<ClipDto>,
     pub(crate) mask: Option<AppliedMaskDto>,
     pub(crate) filters: FiltersDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) backdrop_filters: Vec<FilterDto>,
     pub(crate) filter_transform: Affine,
     pub(crate) composite: CompositeDto,
 }
@@ -199,6 +205,8 @@ pub(crate) enum DrawDto {
         fill_rule: Fill,
         brush: SerializableBrush,
         brush_transform: Option<Affine>,
+        #[serde(default)]
+        aliased: bool,
         shape: GeometryDto,
         composite: CompositeDto,
     },
@@ -207,6 +215,8 @@ pub(crate) enum DrawDto {
         stroke: Stroke,
         brush: SerializableBrush,
         brush_transform: Option<Affine>,
+        #[serde(default)]
+        aliased: bool,
         shape: GeometryDto,
         composite: CompositeDto,
     },
@@ -220,14 +230,68 @@ pub(crate) struct GlyphRunDto {
     pub(crate) transform: Affine,
     pub(crate) glyph_transform: Option<Affine>,
     pub(crate) brush_transform: Option<Affine>,
+    #[serde(default)]
+    pub(crate) aliased: bool,
     pub(crate) font_embolden: Vec2,
     pub(crate) font_size: f32,
-    pub(crate) hint: bool,
+    pub(crate) pixel_snap: GlyphPixelSnapDto,
     pub(crate) normalized_coords: Vec<imaging::NormalizedCoord>,
-    pub(crate) style: Style,
+    pub(crate) style: GlyphStyleDto,
     pub(crate) glyphs: Vec<GlyphDto>,
     pub(crate) brush: SerializableBrush,
     pub(crate) composite: CompositeDto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GlyphPixelSnapDto {
+    None,
+    Baseline,
+    Hinted,
+}
+
+impl From<imaging::GlyphPixelSnap> for GlyphPixelSnapDto {
+    fn from(value: imaging::GlyphPixelSnap) -> Self {
+        match value {
+            imaging::GlyphPixelSnap::None => Self::None,
+            imaging::GlyphPixelSnap::Baseline => Self::Baseline,
+            imaging::GlyphPixelSnap::Hinted => Self::Hinted,
+        }
+    }
+}
+
+impl From<GlyphPixelSnapDto> for imaging::GlyphPixelSnap {
+    fn from(value: GlyphPixelSnapDto) -> Self {
+        match value {
+            GlyphPixelSnapDto::None => Self::None,
+            GlyphPixelSnapDto::Baseline => Self::Baseline,
+            GlyphPixelSnapDto::Hinted => Self::Hinted,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum GlyphStyleDto {
+    Fill,
+    Stroke(Stroke),
+}
+
+impl From<GlyphStyle<&Stroke>> for GlyphStyleDto {
+    fn from(value: GlyphStyle<&Stroke>) -> Self {
+        match value {
+            GlyphStyle::Fill => Self::Fill,
+            GlyphStyle::Stroke(stroke) => Self::Stroke(stroke.clone()),
+        }
+    }
+}
+
+impl From<&GlyphStyleDto> for GlyphStyle {
+    fn from(value: &GlyphStyleDto) -> Self {
+        match value {
+            GlyphStyleDto::Fill => Self::Fill,
+            GlyphStyleDto::Stroke(stroke) => Self::Stroke(stroke.clone()),
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -553,6 +617,25 @@ impl ClipDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_styles_encode_fill_or_stroke() {
+        let stroke = Stroke::new(2.0);
+        for (style, wire) in [
+            (GlyphStyle::Fill, serde_json::json!("Fill")),
+            (
+                GlyphStyle::Stroke(stroke.clone()),
+                serde_json::json!({ "Stroke": stroke }),
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(GlyphStyleDto::from(style.as_ref())).unwrap(),
+                wire
+            );
+            let decoded = serde_json::from_value::<GlyphStyleDto>(wire).unwrap();
+            assert_eq!(GlyphStyle::from(&decoded), style);
+        }
+    }
 
     #[test]
     fn luminance_mask_modes_keep_their_v1_tags() {

@@ -67,6 +67,7 @@ pub(super) struct Layer<'a> {
     pub(super) mask_valid: bool,
     /// this transform should generally only be used when making a draw call to skia
     pub(super) transform: Affine,
+    pub(super) anti_alias: bool,
     pub(super) blend_mode: BlendMode,
     pub(super) alpha: f32,
     pub(super) group_mask: Option<PendingGroupMask>,
@@ -125,6 +126,7 @@ impl Layer<'static> {
             mask: Mask::new(width, height).ok_or(Error::Internal("unable to create mask"))?,
             mask_valid: false,
             transform: Affine::IDENTITY,
+            anti_alias: true,
             blend_mode: Mix::Normal.into(),
             alpha: 1.0,
             group_mask: None,
@@ -157,6 +159,7 @@ impl Layer<'static> {
             mask: Mask::new(width, height).ok_or(Error::Internal("unable to create mask"))?,
             mask_valid: false,
             transform: Affine::IDENTITY,
+            anti_alias: true,
             blend_mode,
             alpha,
             group_mask: None,
@@ -197,6 +200,7 @@ impl<'a> Layer<'a> {
             mask: Mask::new(width, height).ok_or(Error::Internal("unable to create mask"))?,
             mask_valid: false,
             transform: Affine::IDENTITY,
+            anti_alias: true,
             blend_mode: Mix::Normal.into(),
             alpha: 1.0,
             group_mask: None,
@@ -520,6 +524,8 @@ impl Layer<'_> {
 pub(super) enum GroupFrame {
     Empty,
     Isolated,
+    // Below the foreground frame (or active graph) of a single authored group.
+    Backdrop,
 }
 
 pub(super) fn to_fill_rule(rule: peniko::Fill) -> FillRule {
@@ -658,6 +664,43 @@ impl<'renderer, 'target> TinySkiaRender<'renderer, 'target> {
         child.filters = filters.to_vec();
         child.clip_applied_in_content = !omitted_non_simple;
         Some(child)
+    }
+
+    pub(super) fn build_backdrop_layer(
+        &self,
+        composite: Composite,
+        filters: &[Filter],
+        mask: Option<PendingGroupMask>,
+        clip: ClipPath,
+    ) -> Result<Layer<'static>> {
+        let parent = self.current_layer();
+        // Start with the immediate parent, including pixels beyond the output clip.
+        // Nested parents can be cropped and have a nonzero origin in the root.
+        let mut layer = self
+            .build_group_child_layer(composite, filters, mask, clip)
+            .ok_or(Error::Internal("unable to allocate backdrop layer"))?;
+        layer.pixmap.draw_pixmap(
+            round_to_i32(parent.origin.x),
+            round_to_i32(parent.origin.y),
+            parent.pixmap.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        // The copy may include pixels supplied by the caller. Filter the full
+        // surface, then let the output clip and mask constrain the composite.
+        apply_group_filters(&mut layer);
+        layer.filters.clear();
+        layer.draw_bounds = Some(self.canvas_size().to_rect());
+        Ok(layer)
+    }
+
+    pub(super) fn finish_backdrop(&mut self) {
+        if self.group_frames.last() == Some(&GroupFrame::Backdrop) {
+            self.group_frames.pop();
+            let layer = self.layers.pop().expect("backdrop layer");
+            self.finish_popped_group(layer);
+        }
     }
 
     pub(super) fn finish_popped_group(&mut self, mut child: Layer<'_>) {
@@ -851,6 +894,20 @@ impl<'renderer, 'target> TinySkiaRender<'renderer, 'target> {
                 shape,
                 stroke,
             } => {
+                // PathStroker ignores dashes and accepts only one cap.
+                if stroke.start_cap != stroke.end_cap || !stroke.dash_pattern.is_empty() {
+                    let outline = kurbo::stroke(
+                        shape.to_path(0.1).iter(),
+                        stroke,
+                        &kurbo::StrokeOpts::default(),
+                        0.1,
+                    );
+                    return self.clip_path_for_geometry(
+                        outline.into(),
+                        transform,
+                        FillRule::Winding,
+                    );
+                }
                 let origin = self.current_layer().origin;
                 let transform = Affine::translate((-origin.x, -origin.y)) * transform;
                 let shape_path = match shape {

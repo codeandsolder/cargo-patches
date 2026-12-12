@@ -28,7 +28,7 @@ use imaging::{
     render::{ImageBufferTarget, ImageTargetError},
 };
 use kurbo::Rect;
-use peniko::{Blob, Brush, Color, Fill, FontData, ImageAlphaType, ImageData, ImageFormat, Style};
+use peniko::{Blob, Brush, Color, FontData, ImageAlphaType, ImageData, ImageFormat};
 use std::sync::{Arc, OnceLock};
 
 const SRGB_LUMINANCE: MaskMode = MaskMode::Luminance {
@@ -234,6 +234,104 @@ fn recorded_pictures_preserve_filtered_masks_and_clips() {
 }
 
 #[test]
+fn backdrop_samples_parent_beyond_output_clip_and_filters_foreground_separately() {
+    let bounds = Rect::new(0.0, 0.0, 16.0, 8.0);
+    let mut scene = Scene::new();
+    let mut painter = Painter::new(&mut scene);
+    painter.fill_rect(bounds, Color::WHITE);
+    painter.fill_rect(Rect::new(5.0, 0.0, 8.0, 8.0), Color::from_rgb8(255, 0, 0));
+    painter.with_group(
+        GroupRef::new()
+            .with_clip(imaging::ClipRef::fill(Rect::new(8.0, 0.0, 10.0, 8.0)))
+            .with_filter_transform(Affine::scale_non_uniform(2.0, 1.0))
+            .with_backdrop_filters(&[Filter::offset(1.5, 0.0)])
+            .with_filters(&[Filter::offset(0.5, 0.0)]),
+        |p| p.fill_rect(Rect::new(8.0, 0.0, 9.0, 8.0), Color::from_rgb8(0, 0, 255)),
+    );
+    painter.fill_rect(Rect::new(5.0, 0.0, 8.0, 8.0), Color::from_rgb8(0, 255, 0));
+
+    let mut renderer = SkiaCpuRenderer::new();
+    let image = renderer.render_scene(&scene, 16, 8).unwrap();
+    let pixels = &image.data[4 * 16 * 4..];
+    assert_eq!(&pixels[8 * 4..9 * 4], &[255, 0, 0, 255]);
+    assert_eq!(&pixels[9 * 4..10 * 4], &[0, 0, 255, 255]);
+    assert_eq!(&pixels[10 * 4..11 * 4], &[255, 255, 255, 255]);
+
+    let mut sink = SkPictureRecorderSink::new(bounds);
+    replay(&scene, &mut sink);
+    let picture = sink.finish_picture().unwrap();
+    assert_eq!(renderer.render_picture(&picture, 16, 8).unwrap(), image);
+}
+
+#[test]
+fn backdrop_respects_parent_isolation_mask_and_group_opacity() {
+    let bounds = Rect::new(0.0, 0.0, 16.0, 8.0);
+    let red = Color::from_rgb8(255, 0, 0);
+    let blue = Color::from_rgb8(0, 0, 255);
+    let mut scene = Scene::new();
+    let mut painter = Painter::new(&mut scene);
+    painter.fill_rect(bounds, Color::WHITE);
+    painter.fill_rect(Rect::new(5.0, 0.0, 8.0, 8.0), red);
+    let mask = Painter::<Scene>::record_mask(MaskMode::Alpha, |p| {
+        p.fill_rect(Rect::new(8.0, 0.0, 10.0, 8.0), Color::WHITE);
+    });
+    painter.with_group(GroupRef::new(), |p| {
+        p.fill_rect(Rect::new(5.0, 0.0, 6.0, 8.0), blue);
+        p.with_group(
+            GroupRef::new()
+                .with_mask(mask.as_ref())
+                .with_backdrop_filters(&[Filter::offset(3.0, 0.0)])
+                .with_composite(imaging::Composite::new(peniko::BlendMode::default(), 0.5)),
+            |_| {},
+        );
+    });
+
+    let image = SkiaCpuRenderer::new().render_scene(&scene, 16, 8).unwrap();
+    let pixels = &image.data[4 * 16 * 4..];
+    let inside = &pixels[8 * 4..9 * 4];
+    assert!(inside[0].abs_diff(128) <= 1 && inside[1].abs_diff(128) <= 1);
+    assert_eq!(&inside[2..], &[255, 255]);
+    assert_eq!(&pixels[9 * 4..10 * 4], &[255, 255, 255, 255]);
+    assert_eq!(&pixels[5 * 4..6 * 4], &[0, 0, 255, 255]);
+}
+
+#[test]
+fn backdrop_blur_stays_under_isolated_foreground() {
+    let bounds = Rect::new(0.0, 0.0, 16.0, 16.0);
+    let clip = Rect::new(8.0, 0.0, 10.0, 16.0);
+    let mut scene = Scene::new();
+    let mut painter = Painter::new(&mut scene);
+    painter.fill_rect(bounds, Color::WHITE);
+    painter.fill_rect(Rect::new(0.0, 0.0, 8.0, 16.0), Color::from_rgb8(255, 0, 0));
+    painter.with_group(
+        GroupRef::new()
+            .with_clip(imaging::ClipRef::fill(clip))
+            .with_backdrop_filters(&[Filter::blur(2.0)]),
+        |p| {
+            p.fill(clip, Color::WHITE)
+                .composite(imaging::Composite::new(
+                    peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::Clear),
+                    1.0,
+                ))
+                .draw();
+        },
+    );
+    let assert_pixels = |image: &RgbaImage| {
+        let pixels = &image.data[8 * 16 * 4..];
+        assert_eq!(&pixels[7 * 4..8 * 4], &[255, 0, 0, 255]);
+        let blurred = &pixels[8 * 4..9 * 4];
+        assert!((1..255).contains(&blurred[1]), "{blurred:?}");
+        assert_eq!(blurred[1], blurred[2]);
+        assert_eq!(&pixels[10 * 4..11 * 4], &[255, 255, 255, 255]);
+    };
+    assert_pixels(&SkiaCpuRenderer::new().render_scene(&scene, 16, 16).unwrap());
+    #[cfg(feature = "gpu")]
+    if let Some(mut renderer) = try_init_gpu_renderer() {
+        assert_pixels(&ImageRenderer::render_source(&mut renderer, &mut &scene, 16, 16).unwrap());
+    }
+}
+
+#[test]
 fn singular_non_axis_aligned_filter_returns_unsupported() {
     let mut scene = Scene::new();
     Painter::new(&mut scene).with_group(
@@ -362,35 +460,45 @@ fn cpu_renderer_reports_supported_image_formats() {
 }
 
 #[test]
-fn cpu_renderer_renders_into_bgra8_target() {
+fn cpu_readback_preserves_srgb_channels_and_straight_alpha() {
+    use ImageBufferFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
     let mut renderer = SkiaCpuRenderer::new();
-    let mut scene = Scene::new();
-    {
-        let mut painter = Painter::new(&mut scene);
-        painter
-            .fill(
-                Rect::new(0.0, 0.0, 4.0, 4.0),
-                Color::from_rgb8(0x2a, 0x6f, 0xdb),
-            )
-            .draw();
+    for alpha in [255, 128] {
+        let mut scene = Scene::new();
+        Painter::new(&mut scene).fill_rect(
+            Rect::new(0.0, 0.0, 4.0, 4.0),
+            Color::from_rgba8(42, 128, 218, alpha),
+        );
+        for format in [Rgba8Unorm, Rgba8UnormSrgb, Bgra8Unorm, Bgra8UnormSrgb] {
+            let mut data = [0; 4 * 4 * 4];
+            renderer
+                .render_source_into(
+                    &mut &scene,
+                    ImageBufferTarget {
+                        data: &mut data,
+                        width: 4,
+                        height: 4,
+                        bytes_per_row: 16,
+                        format,
+                    },
+                )
+                .unwrap();
+            let expected = if matches!(format, Rgba8Unorm | Rgba8UnormSrgb) {
+                [42, 128, 218, alpha]
+            } else {
+                [218, 128, 42, alpha]
+            };
+            assert_eq!(data[3], alpha);
+            // A round trip through premultiplied bytes can cost one level.
+            for (&actual, wanted) in data[..3].iter().zip(expected) {
+                assert!(
+                    actual.abs_diff(wanted) <= 1,
+                    "{format:?} returned {:?}, expected {expected:?}",
+                    &data[..4]
+                );
+            }
+        }
     }
-
-    let mut data = vec![0; 4 * 4 * 4];
-    let mut source = &scene;
-    renderer
-        .render_source_into(
-            &mut source,
-            ImageBufferTarget {
-                data: &mut data,
-                width: 4,
-                height: 4,
-                bytes_per_row: 16,
-                format: ImageBufferFormat::Bgra8Unorm,
-            },
-        )
-        .unwrap();
-
-    assert_eq!(&data[..4], &[0xdb, 0x6f, 0x2a, 0xff]);
 }
 
 #[test]
@@ -450,7 +558,6 @@ fn cpu_renderer_rejects_short_buffer_as_target_error() {
 #[test]
 fn normalized_coords_on_non_variable_font_render_and_cache() {
     let font = test_font();
-    let fill_style = Style::Fill(Fill::NonZero);
     let glyphs = [Glyph {
         id: 0,
         x: 8.0,
@@ -465,7 +572,7 @@ fn normalized_coords_on_non_variable_font_render_and_cache() {
             .glyphs(&font, &Brush::Solid(Color::from_rgb8(0x22, 0x66, 0xaa)))
             .font_size(18.0)
             .normalized_coords(&normalized_coords)
-            .draw(&fill_style, glyphs);
+            .fill_glyphs(glyphs);
     }
 
     let caches = SkiaCaches::new().with_font_cache(SkiaFontCache::new());
@@ -500,7 +607,6 @@ fn glyph_transform_precedes_placement_and_keeps_brush_in_run_space() {
     let brush_transform = Affine::translate((15.0, 0.0)) * Affine::scale(2.0);
     let gradient = peniko::Gradient::new_linear((0.0, 0.0), (40.0, 0.0))
         .with_stops([Color::from_rgb8(255, 0, 0), Color::from_rgb8(0, 0, 255)]);
-    let style = Style::Fill(Fill::NonZero);
     let mut renderer = SkiaCpuRenderer::new();
 
     for glyph_transform in [
@@ -516,7 +622,7 @@ fn glyph_transform_precedes_placement_and_keeps_brush_in_run_space() {
             .transform(run_transform)
             .glyph_transform(Some(glyph_transform))
             .brush_transform(Some(brush_transform))
-            .draw(&style, glyphs);
+            .fill_glyphs(glyphs);
 
         let mut expected_scene = Scene::new();
         let mut painter = Painter::new(&mut expected_scene);
@@ -528,7 +634,7 @@ fn glyph_transform_precedes_placement_and_keeps_brush_in_run_space() {
                 .font_size(22.0)
                 .transform(run_transform * glyph_to_run)
                 .brush_transform(Some(glyph_to_run.inverse() * brush_transform))
-                .draw(&style, [Glyph { id, x: 0.0, y: 0.0 }]);
+                .fill_glyphs([Glyph { id, x: 0.0, y: 0.0 }]);
         }
 
         let expected = renderer.render_scene(&expected_scene, 112, 112).unwrap();
@@ -578,7 +684,7 @@ fn transformed_glyph_outline_is_stroked_in_run_space() {
         .font_size(font_size)
         .transform(run_transform)
         .glyph_transform(Some(glyph_transform))
-        .draw(&Style::Stroke(stroke.clone()), [glyph]);
+        .stroke_glyphs(&stroke, [glyph]);
 
     let mut native_font = sk::Font::from_typeface(typeface, font_size);
     native_font

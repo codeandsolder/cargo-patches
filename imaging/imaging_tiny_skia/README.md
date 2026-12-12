@@ -33,11 +33,16 @@ The default `std` feature enables standard-library support. For an alloc-only bu
 disable default features and enable `libm`.
 
 The default `std` feature enables filter graphs, evaluated in filter-local coordinates.
-Graphs return [`Error::UnsupportedFilter`] for clips crossing a filtered group boundary,
-morphology with only one zero radius, or tiling whose source bounds cannot be determined.
+Graphs return [`Error::UnsupportedFilter`] for morphology with only one zero radius
+or tiling whose source bounds cannot be determined.
 Convolution with duplicate or wrap edges requires its output inside the input bounds.
 Linear filter chains use destination coordinates. A chain that requires a rotated
 anisotropic or sheared blur kernel returns [`Error::UnsupportedFilter`].
+
+Backdrop chains filter a copy of the immediate parent before the foreground is
+composited. They support offsets, floods, blurs with transparent edges and drop
+shadows on both `std` and `libm`. Unsupported kernels, edge modes and color
+matrices return [`Error::UnsupportedBackdropFilter`].
 
 <!-- cargo-rdme end -->
 

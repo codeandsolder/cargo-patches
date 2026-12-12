@@ -8,14 +8,14 @@ mod filter;
 use hashbrown::HashMap;
 
 use imaging::{
-    Filter, MaskColorSpace, MaskMode,
+    Brush, Filter, MaskColorSpace, MaskMode, Pattern,
     filter::{
         FilterColorSpace, FilterGraph, FilterId, FilterInput, FilterPrimitive, FilterPrimitiveKind,
     },
 };
 use kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape as _, Stroke};
 use peniko::{
-    BlendMode, Blob, Brush, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
+    BlendMode, Blob, ColorStop, Compose, Extend, Fill, Gradient, ImageAlphaType, ImageBrush,
     ImageData, ImageFormat, ImageQuality, InterpolationAlphaSpace, Mix, color::ColorSpaceTag,
 };
 use usvg::{Node, PaintOrder};
@@ -37,6 +37,7 @@ fn lower_root(root: &usvg::Group, transform: Affine) -> crate::plan::RenderPlan 
     let mut cx = LowerCx {
         masks: Vec::new(),
         lowered_masks: HashMap::new(),
+        patterns: HashMap::new(),
         report: RenderReport::default(),
     };
     let nodes = cx.lower_group(root, transform);
@@ -50,6 +51,7 @@ fn lower_root(root: &usvg::Group, transform: Affine) -> crate::plan::RenderPlan 
 struct LowerCx {
     masks: Vec<PlanMask>,
     lowered_masks: HashMap<usize, PlanMaskId>,
+    patterns: HashMap<*const usvg::Pattern, Pattern>,
     report: RenderReport,
 }
 
@@ -126,34 +128,35 @@ impl LowerCx {
         let transform = root_transform * convert_transform(path.abs_transform());
         let mut nodes = Vec::new();
 
-        let push_fill =
-            |nodes: &mut Vec<PlanNode>, fill: PlanFill| nodes.push(PlanNode::Fill(fill));
-        let push_stroke =
-            |nodes: &mut Vec<PlanNode>, stroke: PlanStroke| nodes.push(PlanNode::Stroke(stroke));
-
+        let anti_aliasing = if path.rendering_mode().use_shape_antialiasing() {
+            imaging::AntiAliasing::Enabled
+        } else {
+            imaging::AntiAliasing::Disabled
+        };
+        let fill = |this: &mut Self| {
+            this.lower_fill(path.fill(), &geometry, transform, path.id(), anti_aliasing)
+                .map(PlanNode::Fill)
+        };
+        let stroke = |this: &mut Self| {
+            this.lower_stroke(
+                path.stroke(),
+                &geometry,
+                transform,
+                path.id(),
+                anti_aliasing,
+            )
+            .map(PlanNode::Stroke)
+        };
         match path.paint_order() {
             PaintOrder::FillAndStroke => {
-                if let Some(fill) = self.lower_fill(path.fill(), &geometry, transform, path.id()) {
-                    push_fill(&mut nodes, fill);
-                }
-                if let Some(stroke) =
-                    self.lower_stroke(path.stroke(), &geometry, transform, path.id())
-                {
-                    push_stroke(&mut nodes, stroke);
-                }
+                nodes.extend(fill(self));
+                nodes.extend(stroke(self));
             }
             PaintOrder::StrokeAndFill => {
-                if let Some(stroke) =
-                    self.lower_stroke(path.stroke(), &geometry, transform, path.id())
-                {
-                    push_stroke(&mut nodes, stroke);
-                }
-                if let Some(fill) = self.lower_fill(path.fill(), &geometry, transform, path.id()) {
-                    push_fill(&mut nodes, fill);
-                }
+                nodes.extend(stroke(self));
+                nodes.extend(fill(self));
             }
         }
-
         nodes
     }
 
@@ -163,6 +166,7 @@ impl LowerCx {
         geometry: &BezPath,
         transform: Affine,
         node_id: &str,
+        anti_aliasing: imaging::AntiAliasing,
     ) -> Option<PlanFill> {
         let fill = fill?;
         let (brush, brush_transform) =
@@ -174,8 +178,14 @@ impl LowerCx {
                 usvg::FillRule::NonZero => Fill::NonZero,
                 usvg::FillRule::EvenOdd => Fill::EvenOdd,
             },
+            alpha: if matches!(brush, Brush::Pattern(_)) {
+                fill.opacity().get()
+            } else {
+                1.
+            },
             brush,
             brush_transform,
+            anti_aliasing,
         })
     }
 
@@ -185,6 +195,7 @@ impl LowerCx {
         geometry: &BezPath,
         transform: Affine,
         node_id: &str,
+        anti_aliasing: imaging::AntiAliasing,
     ) -> Option<PlanStroke> {
         let stroke = stroke?;
         let (brush, brush_transform) =
@@ -193,8 +204,14 @@ impl LowerCx {
             path: geometry.clone(),
             transform,
             stroke: convert_stroke(stroke),
+            alpha: if matches!(brush, Brush::Pattern(_)) {
+                stroke.opacity().get()
+            } else {
+                1.
+            },
             brush,
             brush_transform,
+            anti_aliasing,
         })
     }
 
@@ -214,9 +231,28 @@ impl LowerCx {
                 Brush::Gradient(convert_radial_gradient(gradient).multiply_alpha(opacity)),
                 affine_if_non_identity(gradient.transform()),
             )),
-            usvg::Paint::Pattern(_) => {
-                self.unsupported(UnsupportedFeatureKind::PatternPaint, node_id);
-                None
+            usvg::Paint::Pattern(source) => {
+                let rect = convert_rect(source.rect());
+                let key = std::sync::Arc::as_ptr(source);
+                let pattern = if let Some(tile) = self.patterns.get(&key) {
+                    tile.clone()
+                } else {
+                    let before = self.report.unsupported_features.len();
+                    let nodes = self.lower_group(source.root(), Affine::IDENTITY);
+                    if self.report.unsupported_features.len() != before {
+                        self.unsupported(UnsupportedFeatureKind::PatternPaint, node_id);
+                        return None;
+                    }
+                    // usvg resolves content units and the view box relative to the tile origin.
+                    let scene = crate::emit::record_tile(&self.masks, &nodes);
+                    let tile =
+                        Pattern::new(scene, Rect::from_origin_size(Point::ZERO, rect.size()));
+                    self.patterns.insert(key, tile.clone());
+                    tile
+                };
+                let placement = convert_transform(source.transform())
+                    * Affine::translate(rect.origin().to_vec2());
+                Some((Brush::Pattern(pattern), Some(placement)))
             }
         }
     }
@@ -421,7 +457,9 @@ impl LowerCx {
                     transform,
                     fill_rule: node_fill_rule,
                     brush: Brush::Solid(peniko::Color::WHITE),
+                    alpha: 1.,
                     brush_transform: None,
+                    anti_aliasing: imaging::AntiAliasing::Enabled,
                 })])
             }
             Node::Text(text) => self.lower_clip_group(text.flattened(), transform, node_id),

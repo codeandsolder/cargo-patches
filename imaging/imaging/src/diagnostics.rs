@@ -336,7 +336,7 @@ where
             scope: self.scope_frame(),
             is_identity: group_is_identity(&group),
         });
-        if filters_can_paint(group.filters) {
+        if !group.backdrop_filters.is_empty() || filters_can_paint(group.filters) {
             self.draw_count += 1;
         }
         self.inner.push_group(group);
@@ -466,7 +466,10 @@ fn scene_has_paint(scene: &Scene) -> bool {
 
     scene.commands().iter().any(|command| match *command {
         Command::Draw(_) => true,
-        Command::PushGroup(id) => filters_can_paint(scene.group(id).filters.as_ref()),
+        Command::PushGroup(id) => {
+            let group = scene.group(id);
+            !group.backdrop_filters.is_empty() || filters_can_paint(group.filters.as_ref())
+        }
         _ => false,
     })
 }
@@ -475,11 +478,9 @@ fn filters_can_paint(filters: crate::filter::FilterEffectsRef<'_>) -> bool {
     use crate::filter::FilterEffectsRef;
 
     match filters {
-        FilterEffectsRef::Chain(filters) => filters.iter().any(|filter| match filter {
-            crate::Filter::Flood { .. } => true,
-            crate::Filter::ColorMatrix { coefficients } => coefficients[19] > 0.0,
-            _ => false,
-        }),
+        FilterEffectsRef::Chain(filters) => filters
+            .iter()
+            .any(crate::Filter::can_paint_transparent_black),
         // A graph can generate pixels even if the group supplies no source image.
         FilterEffectsRef::Graph(_) => true,
     }
@@ -489,6 +490,7 @@ fn group_is_identity(group: &GroupRef<'_>) -> bool {
     group.clip.is_none()
         && group.mask.is_none()
         && group.filters.is_empty()
+        && group.backdrop_filters.is_empty()
         && group.composite == Composite::default()
 }
 
@@ -547,7 +549,7 @@ fn draw_is_fully_transparent(composite: Composite, brush: BrushRef<'_>) -> bool 
 fn brush_ref_is_fully_transparent(brush: BrushRef<'_>) -> bool {
     match brush {
         BrushRef::Solid(color) => color.components[3] == 0.0,
-        BrushRef::Gradient(_) | BrushRef::Image(_) => false,
+        BrushRef::Gradient(_) | BrushRef::Image(_) | BrushRef::Pattern(_) => false,
     }
 }
 
@@ -563,7 +565,7 @@ mod tests {
     use crate::MaskMode;
     use crate::Painter;
     use crate::record::{AppliedMask, Clip, ContextId, Draw, Geometry, Group, Mask};
-    use crate::{Composite, SourceLocationRef};
+    use crate::{Composite, GlyphStyle, SourceLocationRef};
 
     #[test]
     fn scope_findings_keep_the_context_at_the_opening_command() {
@@ -716,11 +718,10 @@ mod tests {
     #[test]
     fn diagnosing_glyph_runs_preserves_forwarding_and_replay() {
         use alloc::sync::Arc;
-        use peniko::{Blob, FontData, Style};
+        use peniko::{Blob, FontData};
 
         let font = FontData::new(Blob::new(Arc::new([0_u8; 4])), 0);
-        let style = Style::Fill(Fill::NonZero);
-        let draw = || GlyphRunRef::new(&font, &style, Color::TRANSPARENT);
+        let draw = || GlyphRunRef::new(&font, GlyphStyle::Fill, Color::TRANSPARENT);
         let mut sink = DiagnosingSink::new(Scene::new());
         let expected_glyphs = [
             Glyph {
@@ -812,6 +813,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(Color::TRANSPARENT),
             brush_transform: None,
+            anti_aliasing: crate::AntiAliasing::Enabled,
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 4.0, 4.0)),
             composite: Composite::default(),
         });
@@ -860,6 +862,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(Color::WHITE),
             brush_transform: None,
+            anti_aliasing: crate::AntiAliasing::Enabled,
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 4.0, 4.0)),
             composite: Composite::default(),
         });
@@ -906,6 +909,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(Color::WHITE),
             brush_transform: None,
+            anti_aliasing: crate::AntiAliasing::Enabled,
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 4.0, 4.0)),
             composite: Composite::default(),
         });
@@ -917,6 +921,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: Brush::Solid(Color::WHITE),
             brush_transform: None,
+            anti_aliasing: crate::AntiAliasing::Enabled,
             shape: Geometry::Rect(Rect::new(0.0, 0.0, 4.0, 4.0)),
             composite: Composite::default(),
         });
@@ -934,6 +939,7 @@ mod tests {
             stroke: Stroke::new(0.0),
             brush: Brush::Solid(Color::WHITE),
             brush_transform: None,
+            anti_aliasing: crate::AntiAliasing::Enabled,
             shape: Geometry::Path(BezPath::new()),
             composite: Composite::default(),
         });

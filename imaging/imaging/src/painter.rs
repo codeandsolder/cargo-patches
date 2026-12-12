@@ -5,13 +5,13 @@
 
 use core::borrow::Borrow;
 
-use crate::{BrushRef, ImageBrushRef};
+use crate::{AntiAliasing, BrushRef, GlyphPixelSnap, ImageBrushRef};
 use kurbo::{Affine, BezPath, CubicBez, Line, QuadBez, Rect, RoundedRect, Stroke, Vec2};
-use peniko::Style;
 
 use crate::{
     BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, GeometryRef, GlyphRunRef,
-    GroupRef, MaskMode, NormalizedCoord, PaintSink, SourceLocationRef, StrokeRef, record,
+    GlyphStyle, GroupRef, MaskMode, NormalizedCoord, PaintSink, SourceLocationRef, StrokeRef,
+    record,
 };
 
 const DEFAULT_SHAPE_TOLERANCE: f64 = 0.1;
@@ -208,7 +208,7 @@ where
     /// - per-glyph transform: `None`
     /// - brush transform: `None`
     /// - font size: `16.0`
-    /// - hinting: `false`
+    /// - pixel snapping: [`GlyphPixelSnap::None`]
     /// - normalized variation coordinates: `&[]`
     /// - compositing: [`Composite::default()`]
     pub fn glyphs<'b>(
@@ -222,9 +222,10 @@ where
             transform: Affine::IDENTITY,
             glyph_transform: None,
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             font_size: 16.0,
             font_embolden: Vec2::ZERO,
-            hint: false,
+            pixel_snap: GlyphPixelSnap::None,
             normalized_coords: &[],
             brush: brush.into(),
             composite: Composite::default(),
@@ -624,6 +625,7 @@ mod tests {
                 fill_rule: Fill::NonZero,
                 brush: crate::Brush::Image(crate::ImageBrush::new(image)),
                 brush_transform: None,
+                anti_aliasing: AntiAliasing::default(),
                 shape: record::Geometry::Rect(Rect::new(0.0, 0.0, 2.0, 2.0)),
                 composite: Composite::default(),
             }
@@ -638,6 +640,7 @@ mod tests {
             fill_rule: Fill::NonZero,
             brush: crate::Brush::Solid(peniko::Color::WHITE),
             brush_transform: None,
+            anti_aliasing: AntiAliasing::default(),
             shape: record::Geometry::Rect(Rect::new(0.0, 0.0, 2.0, 3.0)),
             composite: Composite::default(),
         });
@@ -880,6 +883,12 @@ where
         self
     }
 
+    /// Set edge coverage for this draw. Defaults to [`AntiAliasing::Enabled`].
+    pub fn anti_aliasing(mut self, anti_aliasing: AntiAliasing) -> Self {
+        self.draw.anti_aliasing = anti_aliasing;
+        self
+    }
+
     /// Set the per-draw compositing state.
     pub fn composite(mut self, composite: Composite) -> Self {
         self.draw.composite = composite;
@@ -916,6 +925,12 @@ where
         self
     }
 
+    /// Set edge coverage for this draw. Defaults to [`AntiAliasing::Enabled`].
+    pub fn anti_aliasing(mut self, anti_aliasing: AntiAliasing) -> Self {
+        self.draw.anti_aliasing = anti_aliasing;
+        self
+    }
+
     /// Set the per-draw compositing state.
     pub fn composite(mut self, composite: Composite) -> Self {
         self.draw.composite = composite;
@@ -930,16 +945,18 @@ where
 
 /// Builder for configuring a glyph run before emission.
 #[derive(Debug)]
-#[must_use = "glyph builders do nothing until you call .draw(...)"]
+#[must_use = "glyph builders require .fill_glyphs(...), .stroke_glyphs(...) or .draw(...)"]
 pub struct GlyphRunBuilder<'a, S: ?Sized> {
     sink: &'a mut S,
     font: &'a peniko::FontData,
     transform: Affine,
     glyph_transform: Option<Affine>,
     brush_transform: Option<Affine>,
+    /// Edge coverage for this draw.
+    anti_aliasing: AntiAliasing,
     font_size: f32,
     font_embolden: Vec2,
-    hint: bool,
+    pixel_snap: GlyphPixelSnap,
     normalized_coords: &'a [NormalizedCoord],
     brush: BrushRef<'a>,
     composite: Composite,
@@ -967,6 +984,12 @@ where
         self
     }
 
+    /// Set edge coverage for this draw. Defaults to [`AntiAliasing::Enabled`].
+    pub fn anti_aliasing(mut self, anti_aliasing: AntiAliasing) -> Self {
+        self.anti_aliasing = anti_aliasing;
+        self
+    }
+
     /// Set the font size in pixels per em.
     pub fn font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
@@ -982,9 +1005,9 @@ where
         self
     }
 
-    /// Set whether hinting is enabled.
-    pub fn hint(mut self, hint: bool) -> Self {
-        self.hint = hint;
+    /// Set baseline snapping and outline hinting. Defaults to [`GlyphPixelSnap::None`].
+    pub fn pixel_snap(mut self, pixel_snap: GlyphPixelSnap) -> Self {
+        self.pixel_snap = pixel_snap;
         self
     }
 
@@ -1000,8 +1023,26 @@ where
         self
     }
 
-    /// Emit the glyph run to the wrapped sink.
-    pub fn draw<I, G>(self, style: &'a Style, glyphs: I)
+    /// Fill the glyph outlines using nonzero winding.
+    pub fn fill_glyphs<I, G>(self, glyphs: I)
+    where
+        I: IntoIterator<Item = G>,
+        G: Borrow<record::Glyph>,
+    {
+        self.draw(GlyphStyle::Fill, glyphs);
+    }
+
+    /// Stroke the glyph outlines with the given stroke style.
+    pub fn stroke_glyphs<I, G>(self, stroke: &Stroke, glyphs: I)
+    where
+        I: IntoIterator<Item = G>,
+        G: Borrow<record::Glyph>,
+    {
+        self.draw(GlyphStyle::Stroke(stroke), glyphs);
+    }
+
+    /// Emit the glyph run with an explicit style.
+    pub fn draw<I, G>(self, style: GlyphStyle<&Stroke>, glyphs: I)
     where
         I: IntoIterator<Item = G>,
         G: Borrow<record::Glyph>,
@@ -1013,9 +1054,10 @@ where
                 transform: self.transform,
                 glyph_transform: self.glyph_transform,
                 brush_transform: self.brush_transform,
+                anti_aliasing: self.anti_aliasing,
                 font_size: self.font_size,
                 font_embolden: self.font_embolden,
-                hint: self.hint,
+                pixel_snap: self.pixel_snap,
                 normalized_coords: self.normalized_coords,
                 style,
                 brush: self.brush,

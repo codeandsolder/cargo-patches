@@ -7,8 +7,8 @@
 //! [`crate::record::Scene::validate`] checks recorded commands with the same rules.
 //! Both report a [`ValidationError`] with the context stack active at the first failure.
 //!
-//! Clip, group, and context stacks are balanced independently. A renderer can impose additional
-//! constraints on the features it supports.
+//! Close clips and groups in reverse order of opening. Diagnostic contexts are independent
+//! and may span visual boundaries. Renderers may impose additional feature constraints.
 //!
 //! Paint colors must have finite components in their own color space. Extended-range
 //! components are supported. A CSS [missing component] in a gradient stop is represented
@@ -82,7 +82,7 @@ use alloc::{boxed::Box, vec::Vec};
 use crate::BrushRef;
 use crate::{
     AppliedMaskRef, BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, Filter,
-    GeometryRef, GlyphRunRef, GroupRef, PaintSink, StrokeRef,
+    GeometryRef, GlyphRunRef, GlyphStyle, GroupRef, PaintSink, StrokeRef,
     filter::{FilterEffectsRef, FilterGraph, FilterGraphError},
     paint::NullSink,
     record::{self, ContextNote, Glyph},
@@ -241,12 +241,20 @@ pub enum ValidationErrorKind {
     /// The nested error carries the context stack inside the mask scene; the outer error carries
     /// the context stack where the masked group was pushed.
     InvalidMask(Box<ValidationError>),
+    /// The pattern tile has a non-positive or non-finite extent.
+    InvalidPatternTile,
+    /// A pattern's recording failed validation in its own context.
+    InvalidPattern(Box<ValidationError>),
     /// A context pop occurred without a matching push.
     UnbalancedPopContext,
     /// A clip pop occurred without a matching push.
     UnbalancedPopClip,
     /// A group pop occurred without a matching push.
     UnbalancedPopGroup,
+    /// A clip pop would cross a group opened inside the clip.
+    PopClipInsideGroup,
+    /// A group pop would cross a clip opened inside the group.
+    PopGroupInsideClip,
     /// The command stream ended with open contexts.
     UnclosedContexts {
         /// Remaining context depth.
@@ -313,9 +321,19 @@ impl core::fmt::Display for ValidationErrorKind {
                 write!(f, "invalid blurred rounded rect: {what}")
             }
             Self::UndefinedMask(id) => write!(f, "undefined group mask {id:?}"),
+            Self::InvalidPatternTile => {
+                f.write_str("pattern tile requires positive finite dimensions")
+            }
+            Self::InvalidPattern(_) => f.write_str("pattern scene is invalid"),
             Self::InvalidMask(_) => f.write_str("group mask scene is invalid"),
             Self::UnbalancedPopContext => f.write_str("pop_context without matching push_context"),
             Self::UnbalancedPopClip => f.write_str("pop_clip without matching push_clip"),
+            Self::PopClipInsideGroup => {
+                f.write_str("pop_clip would cross a group, call pop_group first")
+            }
+            Self::PopGroupInsideClip => {
+                f.write_str("pop_group would cross a clip, call pop_clip first")
+            }
             Self::UnbalancedPopGroup => f.write_str("pop_group without matching push_group"),
             Self::UnclosedContexts { depth } => {
                 write!(f, "stream ended with {depth} unclosed context(s)")
@@ -353,7 +371,8 @@ impl core::fmt::Display for ValidationError {
 impl core::error::Error for ValidationError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match &self.kind {
-            ValidationErrorKind::InvalidMask(error) => Some(error.as_ref()),
+            ValidationErrorKind::InvalidMask(error)
+            | ValidationErrorKind::InvalidPattern(error) => Some(error.as_ref()),
             ValidationErrorKind::InvalidFilterGraph(error) => Some(error),
             _ => None,
         }
@@ -502,6 +521,8 @@ pub struct ValidatingSink<S, H = fn(&ValidationError) -> ValidationDecision> {
     contexts: Vec<ContextNote>,
     clips: OpenScopes,
     groups: OpenScopes,
+    // Each group saves the surrounding clip depth. Clip-only streams need no stack.
+    group_clip_depths: Vec<u32>,
     glyphs: Vec<Glyph>,
 }
 
@@ -528,6 +549,7 @@ where
             contexts: Vec::new(),
             clips: OpenScopes::default(),
             groups: OpenScopes::default(),
+            group_clip_depths: Vec::new(),
             glyphs: Vec::new(),
         }
     }
@@ -707,6 +729,22 @@ where
                     what: "Brush::Solid::color",
                 })
             }
+            BrushRef::Pattern(pattern) => {
+                let tile = pattern.tile();
+                if !tile.is_finite()
+                    || !tile.size().is_finite()
+                    || tile.width() <= 0.
+                    || tile.height() <= 0.
+                {
+                    return !self.violate(ValidationErrorKind::InvalidPatternTile);
+                }
+                match pattern.validation_error() {
+                    None => true,
+                    Some(error) => {
+                        !self.violate(ValidationErrorKind::InvalidPattern(Box::new(error.clone())))
+                    }
+                }
+            }
             BrushRef::Gradient(gradient) => self.validate_gradient(gradient),
             BrushRef::Image(image_brush) => self.validate_image_brush(image_brush),
         }
@@ -827,8 +865,8 @@ where
             )
             && self.validate_brush(glyph_run.brush)
             && match glyph_run.style {
-                peniko::Style::Fill(_) => true,
-                peniko::Style::Stroke(stroke) => self.validate_stroke(stroke),
+                GlyphStyle::Fill => true,
+                GlyphStyle::Stroke(stroke) => self.validate_stroke(stroke),
             }
             && self.validate_composite(&glyph_run.composite)
     }
@@ -888,6 +926,11 @@ where
                 .mask
                 .as_ref()
                 .is_none_or(|mask| self.validate_group_mask(mask, mask_scene_checked))
+            && group.backdrop_filters.iter().all(|filter| {
+                self.check(filter_is_valid(filter, group.filter_transform), || {
+                    ValidationErrorKind::InvalidFilter
+                })
+            })
             && match group.filters {
                 FilterEffectsRef::Chain(filters) => filters.iter().all(|filter| {
                     self.check(filter_is_valid(filter, group.filter_transform), || {
@@ -907,6 +950,7 @@ where
             return;
         }
         self.groups.push(self.contexts.len());
+        self.group_clip_depths.push(self.clips.depth);
         self.inner.push_group(group);
     }
 }
@@ -954,6 +998,10 @@ where
             let _ = self.violate(ValidationErrorKind::UnbalancedPopClip);
             return;
         }
+        if self.group_clip_depths.last() == Some(&self.clips.depth) {
+            let _ = self.violate(ValidationErrorKind::PopClipInsideGroup);
+            return;
+        }
         self.clips.pop();
         self.inner.pop_clip();
     }
@@ -966,10 +1014,15 @@ where
         if self.aborted {
             return;
         }
-        if self.groups.depth == 0 {
+        let Some(&surrounding) = self.group_clip_depths.last() else {
             let _ = self.violate(ValidationErrorKind::UnbalancedPopGroup);
             return;
+        };
+        if self.clips.depth != surrounding {
+            let _ = self.violate(ValidationErrorKind::PopGroupInsideClip);
+            return;
         }
+        self.group_clip_depths.pop();
         self.groups.pop();
         self.inner.pop_group();
     }
@@ -1043,7 +1096,7 @@ mod tests {
     use alloc::vec;
     use kurbo::Rect;
     use peniko::{
-        Blob, Brush, Color, Fill, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
+        Blob, Brush, Color, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
     };
 
     fn first_kind<S, H>(sink: &ValidatingSink<S, H>) -> Option<&ValidationErrorKind>
@@ -1179,8 +1232,13 @@ mod tests {
             let phase = ContextRef::named_str("phase", "paint", None);
             sink.push_context(opener);
             sink.push_context(phase);
-            sink.push_clip(ClipRef::fill(rect));
-            sink.push_group(GroupRef::new());
+            if leave_clip {
+                sink.push_clip(ClipRef::fill(rect));
+                sink.push_group(GroupRef::new());
+            } else {
+                sink.push_group(GroupRef::new());
+                sink.push_clip(ClipRef::fill(rect));
+            }
             sink.pop_context();
             sink.pop_context();
 
@@ -1275,14 +1333,30 @@ mod tests {
     }
 
     #[test]
-    fn interleaved_clip_and_group_stacks_are_valid() {
-        let mut sink = ValidatingSink::new(Scene::new());
-        sink.push_clip(ClipRef::fill(Geometry::Rect(Rect::new(0.0, 0.0, 1.0, 1.0))));
+    fn crossed_pops_are_diagnosed_without_corrupting_the_forwarded_stream() {
+        let mut errors = Vec::new();
+        let mut sink = ValidatingSink::with_hook(Scene::new(), |error| {
+            errors.push(error.clone());
+            ValidationDecision::Continue
+        });
+        let clip = ClipRef::fill(Rect::new(0.0, 0.0, 1.0, 1.0));
+        sink.push_clip(clip.clone());
         sink.push_group(GroupRef::new());
+        let context = ContextRef::label("selection", None);
+        sink.push_context(context);
+        sink.pop_clip(); // crosses the group
+        sink.push_clip(clip);
+        sink.pop_group(); // crosses the inner clip
         sink.pop_clip();
         sink.pop_group();
-        assert_eq!(sink.finish(), Ok(()));
-        assert_eq!(sink.inner().validate(), Ok(()));
+        sink.pop_context();
+        sink.pop_clip();
+        assert_eq!(sink.into_inner().0.validate(), Ok(()));
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].kind, ValidationErrorKind::PopClipInsideGroup);
+        assert_eq!(errors[1].kind, ValidationErrorKind::PopGroupInsideClip);
+        assert_eq!(errors[0].contexts, [ContextNote::from(context)]);
+        assert_eq!(errors[1].contexts, errors[0].contexts);
     }
 
     #[test]
@@ -1314,7 +1388,6 @@ mod tests {
         let inner = Scene::new();
         let mut sink = ValidatingSink::new(inner);
         let font = FontData::new(Blob::new(Arc::new([0_u8, 1_u8, 2_u8, 3_u8])), 0);
-        let style = peniko::Style::Fill(Fill::NonZero);
         let glyphs = vec![Glyph {
             id: 1,
             x: 0.0,
@@ -1327,11 +1400,12 @@ mod tests {
                 transform: Affine::IDENTITY,
                 glyph_transform: None,
                 brush_transform: None,
+                anti_aliasing: crate::AntiAliasing::Enabled,
                 font_size: -1.0,
                 font_embolden: Vec2::ZERO,
-                hint: false,
+                pixel_snap: crate::GlyphPixelSnap::None,
                 normalized_coords: &[],
-                style: &style,
+                style: GlyphStyle::Fill,
                 brush: (&paint).into(),
                 composite: Composite::default(),
             },
@@ -1349,7 +1423,6 @@ mod tests {
     fn glyph_runs_forward_buffered_glyphs() {
         let mut sink = ValidatingSink::new(Scene::new());
         let font = FontData::new(Blob::new(Arc::new([0_u8; 4])), 0);
-        let style = peniko::Style::Fill(Fill::NonZero);
         let glyphs = [
             Glyph {
                 id: 1,
@@ -1364,7 +1437,7 @@ mod tests {
         ];
         for _ in 0..2 {
             sink.glyph_run(
-                GlyphRunRef::new(&font, &style, Color::BLACK),
+                GlyphRunRef::new(&font, GlyphStyle::Fill, Color::BLACK),
                 &mut glyphs.iter().copied(),
             );
         }
@@ -1382,7 +1455,6 @@ mod tests {
     #[test]
     fn glyph_runs_validate_embolden() {
         let font = FontData::new(Blob::new(Arc::new([0_u8; 4])), 0);
-        let style = peniko::Style::Fill(Fill::NonZero);
         for amount in [
             Vec2::new(-1.0, 0.0),
             Vec2::new(0.0, -1.0),
@@ -1390,7 +1462,7 @@ mod tests {
             Vec2::new(0.0, f64::INFINITY),
         ] {
             let mut sink = ValidatingSink::new(Scene::new());
-            let mut run = GlyphRunRef::new(&font, &style, Color::BLACK);
+            let mut run = GlyphRunRef::new(&font, GlyphStyle::Fill, Color::BLACK);
             run.font_embolden = amount;
             sink.glyph_run(run, &mut core::iter::empty());
             assert_eq!(
@@ -1407,7 +1479,6 @@ mod tests {
         let inner = Scene::new();
         let mut sink = ValidatingSink::new(inner);
         let font = FontData::new(Blob::new(Arc::new([0_u8, 1_u8, 2_u8, 3_u8])), 0);
-        let style = peniko::Style::Fill(Fill::NonZero);
         let glyphs = vec![Glyph {
             id: 1,
             x: 0.0,
@@ -1415,7 +1486,7 @@ mod tests {
         }];
         let paint = Brush::Solid(Color::BLACK);
         sink.glyph_run(
-            GlyphRunRef::new(&font, &style, &paint)
+            GlyphRunRef::new(&font, GlyphStyle::Fill, &paint)
                 .brush_transform(Some(Affine::translate((f64::NAN, 0.0)))),
             &mut glyphs.into_iter(),
         );

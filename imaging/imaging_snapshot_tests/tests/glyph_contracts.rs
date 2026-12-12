@@ -1,7 +1,7 @@
 // Copyright 2026 the Imaging Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Rendered contracts for synthetic glyph emboldening.
+//! Rendered contracts for glyph runs.
 
 #![cfg(any(
     feature = "tiny_skia",
@@ -11,9 +11,12 @@
     feature = "vello_hybrid"
 ))]
 
-use imaging::{ImageRenderer, Painter, RgbaImage, record::Scene};
+use imaging::{
+    GlyphPixelSnap, ImageRenderer, Painter, RgbaImage,
+    record::{PaintBounds, PaintBoundsEstimate, Scene},
+};
 use kurbo::{Affine, Vec2};
-use peniko::{Blob, Color, Fill, FontData, Style};
+use peniko::{Blob, Color, FontData};
 use skrifa::MetadataProvider as _;
 use std::sync::{Arc, OnceLock};
 
@@ -48,15 +51,37 @@ fn render(
     Painter::new(&mut scene)
         .glyphs(font, Color::WHITE)
         .font_size(32.0)
-        .hint(hint)
+        .pixel_snap(if hint {
+            GlyphPixelSnap::Hinted
+        } else {
+            GlyphPixelSnap::None
+        })
         .font_embolden(amount)
         .transform(transform)
         .glyph_transform(glyph_transform)
-        .draw(
-            &Style::Fill(Fill::NonZero),
-            [imaging::record::Glyph { id, x: 0.0, y: 0.0 }],
+        .fill_glyphs([imaging::record::Glyph { id, x: 0.0, y: 0.0 }]);
+    let image = renderer.render_source(&mut &scene, 128, 128).unwrap();
+    let PaintBoundsEstimate::Estimated(rect) = scene.estimate_paint_bounds().unwrap() else {
+        panic!("expected estimated glyph extents");
+    };
+    assert_eq!(
+        scene.paint_bounds().unwrap(),
+        PaintBounds::Unknown,
+        "estimated glyphs must not become culling bounds"
+    );
+    let [left, top, right, bottom] = bounds(&image);
+    // Compare ink edges to ink edges. The hinted estimate includes an extra
+    // device pixel on each side, independently of the scale of the run.
+    let ink = if hint { rect.inflate(-1., -1.) } else { rect };
+    let edges = [ink.x0, ink.y0, ink.x1, ink.y1];
+    for (estimated, actual) in edges.into_iter().zip([left, top, right + 1, bottom + 1]) {
+        assert!(
+            (estimated - f64::from(actual)).abs() <= 2.0,
+            "estimate {rect:?}, rendered {:?}, hint={hint}",
+            bounds(&image)
         );
-    renderer.render_source(&mut &scene, 128, 128).unwrap()
+    }
+    image
 }
 
 fn bounds(image: &RgbaImage) -> [i32; 4] {
@@ -75,6 +100,55 @@ fn bounds(image: &RgbaImage) -> [i32; 4] {
     }
     assert!(bounds[2] >= bounds[0], "glyph must render");
     bounds
+}
+
+#[test]
+fn glyph_estimates_apply_stroke_and_hinting_in_their_own_spaces() {
+    use imaging::GlyphStyle;
+    use imaging::record::{Draw, Glyph, GlyphRun};
+    use kurbo::{Join, Stroke};
+    let mut run = GlyphRun::new(font().clone());
+    run.glyphs.push(Glyph {
+        id: 36,
+        x: 1.,
+        y: 10.25,
+    });
+    run.glyph_transform = Some(Affine::scale(4.));
+    run.transform = Affine::scale(2.);
+    let estimate = |run: &GlyphRun| {
+        let mut scene = Scene::new();
+        scene.draw(Draw::GlyphRun(run.clone()));
+        let PaintBoundsEstimate::Estimated(rect) = scene.estimate_paint_bounds().unwrap() else {
+            panic!("expected estimated ink");
+        };
+        rect
+    };
+    let fill = estimate(&run);
+    run.pixel_snap = GlyphPixelSnap::Baseline;
+    let snapped = estimate(&run);
+    assert_eq!(snapped, fill + Vec2::new(0., 0.5), "snap after scaling");
+    run.pixel_snap = GlyphPixelSnap::Hinted;
+    assert_eq!(
+        estimate(&run),
+        snapped.inflate(1., 1.),
+        "hinting allowance is in device pixels"
+    );
+    run.style = GlyphStyle::Stroke(Stroke::new(2.).with_join(Join::Round));
+    assert_eq!(
+        estimate(&run),
+        snapped.inflate(3., 3.),
+        "stroke expands in run space"
+    );
+    run.glyphs.push(Glyph {
+        id: 36,
+        x: 61.,
+        y: 10.25,
+    });
+    assert_eq!(
+        estimate(&run).x1,
+        snapped.x1 + 123.,
+        "include all glyph origins"
+    );
 }
 
 fn expansion(
@@ -184,19 +258,16 @@ fn brush_and_opacity(renderer: &mut dyn ImageRenderer) {
         |p| {
             p.glyphs(font, &image)
                 .font_size(32.0)
-                .hint(true)
+                .pixel_snap(GlyphPixelSnap::Hinted)
                 .font_embolden(Vec2::new(3.0, 2.0))
                 .transform(Affine::translate((24.0, 70.0)))
                 .brush_transform(Some(Affine::scale(16.0)))
                 .composite(imaging::Composite::new(peniko::BlendMode::default(), 0.5))
-                .draw(
-                    &Style::Fill(Fill::NonZero),
-                    [imaging::record::Glyph {
-                        id,
-                        x: 10.0,
-                        y: 0.0,
-                    }],
-                );
+                .fill_glyphs([imaging::record::Glyph {
+                    id,
+                    x: 10.0,
+                    y: 0.0,
+                }]);
         },
     );
     let image = renderer.render_source(&mut &scene, 128, 128).unwrap();
@@ -224,6 +295,122 @@ fn brush_and_opacity(renderer: &mut dyn ImageRenderer) {
     );
 }
 
+fn opacity_sources(renderer: &mut dyn ImageRenderer) {
+    use imaging::{Composite, GroupRef};
+    use kurbo::{Line, Rect, Stroke};
+    let id = skrifa::FontRef::new(font().data.data())
+        .unwrap()
+        .charmap()
+        .map('H')
+        .unwrap()
+        .to_u32();
+
+    // Disjoint strips contain a fill, stroke, image, filled glyph and stroked glyph.
+    // Reuse one renderer so a cached glyph also has to respect changes of alpha.
+    for (alpha, draw, group, expected) in [
+        (255, 1., 1., 255_u8),
+        (0, 1., 1., 0),
+        (128, 1., 1., 128),
+        (128, 0.5, 1., 64),
+        (128, 0.5, 0.5, 32),
+        (255, 1., 1., 255),
+    ] {
+        let mut scene = Scene::new();
+        let color = Color::from_rgba8(240, 80, 40, alpha);
+        let composite = Composite {
+            alpha: draw,
+            ..Composite::default()
+        };
+        let image = imaging::ImageBrush::new(peniko::ImageData {
+            data: Blob::new(Arc::new([240, 80, 40, alpha])),
+            width: 1,
+            height: 1,
+            format: peniko::ImageFormat::Rgba8,
+            alpha_type: peniko::ImageAlphaType::Alpha,
+        });
+        Painter::new(&mut scene).with_group(
+            GroupRef::new().with_composite(Composite {
+                alpha: group,
+                ..Composite::default()
+            }),
+            |p| {
+                p.fill(Rect::new(2., 2., 22., 36.), color)
+                    .composite(composite)
+                    .draw();
+                p.stroke(Line::new((36., 4.), (36., 36.)), &Stroke::new(8.), color)
+                    .composite(composite)
+                    .draw();
+                p.fill(Rect::new(50., 2., 70., 36.), &image)
+                    .composite(composite)
+                    .draw();
+                let glyph = [imaging::record::Glyph { id, x: 0., y: 36. }];
+                p.glyphs(font(), color)
+                    .font_size(26.)
+                    .transform(Affine::translate((74., 0.)))
+                    .composite(composite)
+                    .fill_glyphs(glyph);
+                p.glyphs(font(), color)
+                    .font_size(26.)
+                    .transform(Affine::translate((99., 0.)))
+                    .composite(composite)
+                    .stroke_glyphs(&Stroke::new(2.), glyph);
+            },
+        );
+        let pixels = renderer.render_source(&mut &scene, 128, 128).unwrap();
+        for (i, name) in ["fill", "stroke", "image", "glyph", "glyph stroke"]
+            .iter()
+            .enumerate()
+        {
+            let peak = pixels
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| index % 128 / 24 == i)
+                .map(|(_, pixel)| pixel[3])
+                .max()
+                .unwrap();
+            assert!(
+                peak.abs_diff(expected) <= 1,
+                "{name} peak {peak}, expected {expected} at brush {alpha}, draw {draw}, group {group}"
+            );
+        }
+    }
+}
+
+fn baseline_snapping(renderer: &mut dyn ImageRenderer) {
+    let mut render = |mode, y| {
+        let mut scene = Scene::new();
+        Painter::new(&mut scene)
+            .glyphs(font(), Color::WHITE)
+            .font_size(23.)
+            .pixel_snap(mode)
+            .transform(Affine::translate((16.25, 51.25)) * Affine::scale(1.5))
+            .fill_glyphs([imaging::record::Glyph { id: 36, x: 0.5, y }]);
+        renderer.render_source(&mut &scene, 128, 128).unwrap()
+    };
+    // 51.25 + 1.5 * 0.25 = 51.625, which snaps to 52 (run-space y=0.5).
+    let aligned = render(GlyphPixelSnap::None, 0.5);
+    let fractional = render(GlyphPixelSnap::None, 0.25);
+    assert!(
+        fractional != aligned,
+        "fractional positions must move glyph coverage"
+    );
+    assert!(
+        render(GlyphPixelSnap::Baseline, 0.25) == aligned,
+        "baseline-only must preserve unhinted outlines and horizontal placement"
+    );
+    assert!(
+        render(GlyphPixelSnap::Hinted, 0.25) == render(GlyphPixelSnap::Hinted, 0.5),
+        "hinted baselines must snap"
+    );
+    assert!(
+        render(GlyphPixelSnap::None, 0.25) == fractional,
+        "snap state must not leak"
+    );
+}
+
 macro_rules! backend_tests {
     ($backend:ident, $renderer:expr) => {
         mod $backend {
@@ -232,6 +419,14 @@ macro_rules! backend_tests {
                 if let Some(mut renderer) = $renderer {
                     contract(&mut renderer);
                 }
+            }
+            #[test]
+            fn opacity_sources() {
+                check(super::opacity_sources);
+            }
+            #[test]
+            fn baseline_snapping() {
+                check(super::baseline_snapping);
             }
             #[test]
             fn brush_and_opacity() {
@@ -270,3 +465,53 @@ use imaging_snapshot_tests::gpu;
 backend_tests!(vello, gpu::vello());
 #[cfg(feature = "vello_hybrid")]
 backend_tests!(vello_hybrid, gpu::vello_hybrid());
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_reuses_only_the_requested_font_instance() {
+    use imaging_tiny_skia::TinySkiaRenderer;
+
+    let collection = include_bytes!("../../test_assets/fonts/NotoSans-RobotoFlex-test.ttc");
+    let font = FontData::new(Blob::from(collection.to_vec()), 1);
+    let draw = |coords: &[i16]| {
+        let mut scene = Scene::new();
+        Painter::new(&mut scene)
+            .glyphs(&font, Color::BLACK)
+            .font_size(42.0)
+            .pixel_snap(GlyphPixelSnap::Hinted)
+            .normalized_coords(coords)
+            .transform(Affine::translate((4.0, 48.0)))
+            .fill_glyphs([imaging::record::Glyph {
+                id: 36,
+                x: 0.0,
+                y: 0.0,
+            }]);
+        scene
+    };
+    // The second axis of Roboto Flex is weight.
+    let regular = draw(&[]);
+    let bold = draw(&[0, 16_384]);
+    let estimate = |scene: &Scene| {
+        let PaintBoundsEstimate::Estimated(rect) = scene.estimate_paint_bounds().unwrap() else {
+            panic!("expected an estimate for the variable face in the collection");
+        };
+        rect
+    };
+    assert_ne!(
+        estimate(&regular),
+        estimate(&bold),
+        "glyph metrics must follow the weight axis"
+    );
+    let mut renderer = TinySkiaRenderer::new();
+    let first = renderer.render_scene(&regular, 56, 56).unwrap();
+    let expected = TinySkiaRenderer::new().render_scene(&bold, 56, 56).unwrap();
+    assert!(first != expected, "weight must change the glyph");
+    assert!(
+        renderer.render_scene(&bold, 56, 56).unwrap() == expected,
+        "reused renderer must respect weight"
+    );
+    assert!(
+        renderer.render_scene(&regular, 56, 56).unwrap() == first,
+        "switching back must recover the regular glyph"
+    );
+}

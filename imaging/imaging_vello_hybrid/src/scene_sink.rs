@@ -9,12 +9,12 @@ use crate::{
 use glifo::Glyph as VelloGlyph;
 use imaging::{
     BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, GeometryRef, GlyphRunRef,
-    GroupRef, MaskMode, PaintSink, StrokeRef,
+    GlyphStyle, GroupRef, MaskMode, PaintSink, StrokeRef,
     filter::FilterEffectsRef,
     record::{ContextNote, Scene, replay_transformed},
 };
 use kurbo::{Affine, Shape as _};
-use peniko::{Brush, ImageBrush, Style};
+use peniko::{Brush, ImageBrush};
 use skrifa::{FontRef, MetadataProvider, raw::TableProvider};
 use std::sync::Arc;
 use vello_common::TextureId;
@@ -34,6 +34,7 @@ pub struct VelloHybridSceneSink<'a> {
     image_upload: Option<HybridImageUploadSession<'a>>,
     tolerance: f64,
     error: Option<Error>,
+    brushes: imaging::render::RasterBrushCache,
     context_trace: Option<ContextTrace>,
     layer_stack: Vec<LayerFrame>,
 }
@@ -157,6 +158,7 @@ impl<'a> VelloHybridSceneSink<'a> {
             image_upload: None,
             tolerance: 0.1,
             error: None,
+            brushes: imaging::render::RasterBrushCache::default(),
             context_trace: None,
             layer_stack: Vec::new(),
         }
@@ -194,6 +196,7 @@ impl<'a> VelloHybridSceneSink<'a> {
             image_upload: Some(image_upload),
             tolerance: 0.1,
             error: None,
+            brushes: imaging::render::RasterBrushCache::default(),
             context_trace: None,
             layer_stack: Vec::new(),
         }
@@ -279,6 +282,8 @@ impl<'a> VelloHybridSceneSink<'a> {
     fn brush_to_paint(
         &mut self,
         brush: imaging::BrushRef<'_>,
+        transform: Affine,
+        brush_transform: &mut Option<Affine>,
         composite: Composite,
     ) -> Option<PaintType> {
         if let imaging::BrushRef::Image(imaging::ImageBrushRef {
@@ -299,10 +304,17 @@ impl<'a> VelloHybridSceneSink<'a> {
                 sampler,
             }));
         }
-        let brush = brush
-            .as_raster()
-            .expect("external images were resolved above");
-        let brush = brush.to_owned().multiply_alpha(composite.alpha);
+        let brush = self
+            .brushes
+            .resolve(
+                brush,
+                transform,
+                brush_transform,
+                imaging_vello_cpu::VelloCpuRenderer::new,
+            )
+            .map_err(|error| self.set_error_once(Error::Pattern(error)))
+            .ok()?
+            .multiply_alpha(composite.alpha);
         match brush {
             Brush::Solid(color) => Some(Brush::Solid(color)),
             Brush::Gradient(gradient) => Some(Brush::Gradient(gradient)),
@@ -383,7 +395,7 @@ impl<'a> VelloHybridSceneSink<'a> {
 
     fn draw_glyph_run(
         &mut self,
-        glyph_run: GlyphRunRef<'_>,
+        mut glyph_run: GlyphRunRef<'_>,
         glyphs: &mut dyn Iterator<Item = imaging::record::Glyph>,
     ) {
         if glyph_run.composite.blend.is_destructive() {
@@ -397,7 +409,12 @@ impl<'a> VelloHybridSceneSink<'a> {
             && FontRef::from_index(glyph_run.font.data.as_ref(), glyph_run.font.index)
                 .is_ok_and(|font| font.colr().is_ok() || font.bitmap_strikes().format().is_some());
         if isolate {
-            let Some(paint) = self.brush_to_paint(glyph_run.brush, Composite::default()) else {
+            let Some(paint) = self.brush_to_paint(
+                glyph_run.brush,
+                glyph_run.transform,
+                &mut glyph_run.brush_transform,
+                Composite::default(),
+            ) else {
                 return;
             };
             for glyph in glyphs {
@@ -416,13 +433,18 @@ impl<'a> VelloHybridSceneSink<'a> {
                     core::iter::once(VelloGlyph {
                         id: glyph.id,
                         x: glyph.x,
-                        y: glyph.y,
+                        y: glyph_run.baseline_y(glyph.y),
                     }),
                 );
                 self.scene.pop_layer();
             }
         } else {
-            let Some(paint) = self.brush_to_paint(glyph_run.brush, glyph_run.composite) else {
+            let Some(paint) = self.brush_to_paint(
+                glyph_run.brush,
+                glyph_run.transform,
+                &mut glyph_run.brush_transform,
+                glyph_run.composite,
+            ) else {
                 return;
             };
             // Glifo requires a cloneable glyph source.
@@ -430,14 +452,14 @@ impl<'a> VelloHybridSceneSink<'a> {
                 .map(|glyph| VelloGlyph {
                     id: glyph.id,
                     x: glyph.x,
-                    y: glyph.y,
+                    y: glyph_run.baseline_y(glyph.y),
                 })
                 .collect::<Vec<_>>();
             self.draw_prepared_glyphs(
                 &glyph_run,
                 paint,
                 glyph_run.composite.blend,
-                glyphs.into_iter(),
+                glyphs.iter().copied(),
             );
         }
     }
@@ -456,8 +478,8 @@ impl<'a> VelloHybridSceneSink<'a> {
         self.scene.set_paint(paint);
 
         match glyph_run.style {
-            Style::Fill(fill) => self.scene.set_fill_rule(*fill),
-            Style::Stroke(stroke) => self.scene.set_stroke(stroke.clone()),
+            GlyphStyle::Fill => self.scene.set_fill_rule(peniko::Fill::NonZero),
+            GlyphStyle::Stroke(stroke) => self.scene.set_stroke(stroke.clone()),
         }
         let result = match &mut self.resources {
             SceneSinkResources::Borrowed(resources) => {
@@ -465,15 +487,14 @@ impl<'a> VelloHybridSceneSink<'a> {
                     .scene
                     .glyph_run(resources, glyph_run.font)
                     .atlas_cache(
-                        self.cache_frame_glyphs
-                            && matches!(glyph_run.style, Style::Fill(peniko::Fill::NonZero)),
+                        self.cache_frame_glyphs && matches!(glyph_run.style, GlyphStyle::Fill),
                     )
                     .font_size(glyph_run.font_size)
                     .font_embolden(glifo::FontEmbolden::new(kurbo::Diagonal2::new(
                         glyph_run.font_embolden.x,
                         glyph_run.font_embolden.y,
                     )))
-                    .hint(glyph_run.hint)
+                    .hint(glyph_run.pixel_snap.hints())
                     .normalized_coords(glyph_run.normalized_coords);
                 let builder = if let Some(transform) = glyph_run.glyph_transform {
                     builder.glyph_transform(transform)
@@ -481,8 +502,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                     builder
                 };
                 match glyph_run.style {
-                    Style::Fill(_) => builder.fill_glyphs(glyphs),
-                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
+                    GlyphStyle::Fill => builder.fill_glyphs(glyphs),
+                    GlyphStyle::Stroke(_) => builder.stroke_glyphs(glyphs),
                 }
             }
             SceneSinkResources::Owned(cache) => {
@@ -500,7 +521,7 @@ impl<'a> VelloHybridSceneSink<'a> {
                     glyph_run.font_embolden.x,
                     glyph_run.font_embolden.y,
                 )))
-                .hint(glyph_run.hint)
+                .hint(glyph_run.pixel_snap.hints())
                 .normalized_coords(glyph_run.normalized_coords);
                 let builder = if let Some(transform) = glyph_run.glyph_transform {
                     builder.glyph_transform(transform)
@@ -508,8 +529,8 @@ impl<'a> VelloHybridSceneSink<'a> {
                     builder
                 };
                 match glyph_run.style {
-                    Style::Fill(_) => builder.fill_glyphs(glyphs),
-                    Style::Stroke(_) => builder.stroke_glyphs(glyphs),
+                    GlyphStyle::Fill => builder.fill_glyphs(glyphs),
+                    GlyphStyle::Stroke(_) => builder.stroke_glyphs(glyphs),
                 }
             }
         };
@@ -686,6 +707,10 @@ impl PaintSink for VelloHybridSceneSink<'_> {
         if self.error.is_some() {
             return;
         }
+        if !group.backdrop_filters.is_empty() {
+            self.set_error_once(Error::UnsupportedBackdropFilter);
+            return;
+        }
         let FilterEffectsRef::Chain(filters) = group.filters else {
             self.set_error_once(Error::UnsupportedFilter);
             return;
@@ -787,14 +812,21 @@ impl PaintSink for VelloHybridSceneSink<'_> {
         self.scene.pop_layer();
     }
 
-    fn fill(&mut self, draw: FillRef<'_>) {
+    fn fill(&mut self, mut draw: FillRef<'_>) {
         if self.error.is_some() {
             return;
         }
 
-        let Some(paint) = self.brush_to_paint(draw.brush, draw.composite) else {
+        let Some(paint) = self.brush_to_paint(
+            draw.brush,
+            draw.transform,
+            &mut draw.brush_transform,
+            draw.composite,
+        ) else {
             return;
         };
+        self.scene
+            .set_aliasing_threshold((!draw.anti_aliasing.is_enabled()).then_some(127));
         self.scene.set_transform(draw.transform);
         self.scene.set_fill_rule(draw.fill_rule);
         self.scene
@@ -819,6 +851,7 @@ impl PaintSink for VelloHybridSceneSink<'_> {
                 paint,
                 draw.transform * draw.brush_transform.unwrap_or(Affine::IDENTITY),
             );
+            self.scene.set_aliasing_threshold(None);
             return;
         }
         self.scene.set_blend_mode(blend);
@@ -833,16 +866,24 @@ impl PaintSink for VelloHybridSceneSink<'_> {
             GeometryRef::Path(p) => self.scene.fill_path(p),
             GeometryRef::OwnedPath(p) => self.scene.fill_path(&p),
         }
+        self.scene.set_aliasing_threshold(None);
     }
 
-    fn stroke(&mut self, draw: StrokeRef<'_>) {
+    fn stroke(&mut self, mut draw: StrokeRef<'_>) {
         if self.error.is_some() {
             return;
         }
 
-        let Some(paint) = self.brush_to_paint(draw.brush, draw.composite) else {
+        let Some(paint) = self.brush_to_paint(
+            draw.brush,
+            draw.transform,
+            &mut draw.brush_transform,
+            draw.composite,
+        ) else {
             return;
         };
+        self.scene
+            .set_aliasing_threshold((!draw.anti_aliasing.is_enabled()).then_some(127));
         self.scene.set_transform(draw.transform);
         self.scene.set_stroke(draw.stroke.clone());
         self.scene
@@ -867,6 +908,7 @@ impl PaintSink for VelloHybridSceneSink<'_> {
                 paint,
                 draw.transform * draw.brush_transform.unwrap_or(Affine::IDENTITY),
             );
+            self.scene.set_aliasing_threshold(None);
             return;
         }
         self.scene.set_blend_mode(blend);
@@ -881,6 +923,7 @@ impl PaintSink for VelloHybridSceneSink<'_> {
             GeometryRef::Path(p) => self.scene.stroke_path(p),
             GeometryRef::OwnedPath(p) => self.scene.stroke_path(&p),
         }
+        self.scene.set_aliasing_threshold(None);
     }
 
     fn glyph_run(
@@ -891,7 +934,10 @@ impl PaintSink for VelloHybridSceneSink<'_> {
         if self.error.is_some() {
             return;
         }
+        self.scene
+            .set_aliasing_threshold((!draw.anti_aliasing.is_enabled()).then_some(127));
         self.draw_glyph_run(draw, glyphs);
+        self.scene.set_aliasing_threshold(None);
     }
 
     fn blurred_rounded_rect(&mut self, draw: BlurredRoundedRect) {
@@ -1053,14 +1099,11 @@ mod tests {
         let mut sink = VelloHybridSceneSink::new(&mut scene);
         imaging::Painter::new(&mut sink)
             .glyphs(&font, peniko::Color::BLACK)
-            .draw(
-                &Style::Fill(peniko::Fill::NonZero),
-                [record::Glyph {
-                    id: u32::MAX,
-                    x: 0.0,
-                    y: 0.0,
-                }],
-            );
+            .fill_glyphs([record::Glyph {
+                id: u32::MAX,
+                x: 0.0,
+                y: 0.0,
+            }]);
         assert!(matches!(
             sink.finish(),
             Err(Error::Internal("glyph rendering failed"))
@@ -1075,10 +1118,7 @@ mod tests {
         imaging::Painter::new(&mut sink)
             .glyphs(&font, peniko::Color::BLACK)
             .composite(Composite::new(peniko::Compose::Copy.into(), 1.0))
-            .draw(
-                &Style::Fill(peniko::Fill::NonZero),
-                core::iter::empty::<record::Glyph>(),
-            );
+            .fill_glyphs(core::iter::empty::<record::Glyph>());
         assert!(matches!(sink.finish(), Err(Error::UnsupportedGlyphBlend)));
     }
 

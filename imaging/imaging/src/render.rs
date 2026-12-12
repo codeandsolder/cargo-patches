@@ -13,6 +13,7 @@
 use crate::{PaintSink, RgbaImage, record, validation::ValidatingSink};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use kurbo::{Affine, Vec2};
 
 /// A source of drawing commands that can paint into any [`PaintSink`].
 ///
@@ -175,12 +176,18 @@ impl core::error::Error for RenderContentError {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum RenderUnsupportedError {
+    /// The renderer cannot disable edge antialiasing for an individual draw.
+    AntiAliasing,
     /// An image brush was encountered on a backend that cannot render it.
     ImageBrush,
+    /// The renderer cannot realize this scene pattern within its limits.
+    Pattern,
     /// The backend cannot sample renderer-bound external images.
     ExternalImage,
     /// A filter configuration could not be translated for the active backend.
     Filter,
+    /// The active backend cannot render the requested backdrop filters.
+    BackdropFilter,
     /// A mask mode or masking primitive is unsupported by the active backend.
     Mask,
     /// Glyph rendering requested a blend mode or transform unsupported by the active backend.
@@ -195,8 +202,11 @@ impl core::fmt::Display for RenderUnsupportedError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::ExternalImage => f.write_str("backend does not support external images"),
+            Self::AntiAliasing => f.write_str("backend cannot disable antialiasing per draw"),
+            Self::Pattern => f.write_str("backend does not support this scene pattern"),
             Self::ImageBrush => f.write_str("backend does not support image brushes"),
             Self::Filter => f.write_str("backend does not support this filter"),
+            Self::BackdropFilter => f.write_str("backend does not support this backdrop filter"),
             Self::Mask => f.write_str("backend does not support this mask"),
             Self::Glyph => f.write_str("backend does not support this glyph operation"),
             Self::BlurredRoundedRect => {
@@ -269,17 +279,22 @@ impl core::fmt::Display for ImageTargetError {
 impl core::error::Error for ImageTargetError {}
 
 /// Pixel format for caller-owned image buffers consumed by [`ImageRenderer`].
+///
+/// Formats ending in `Srgb` request sRGB-encoded color channels. Other formats
+/// specify storage and preserve the renderer's output encoding. For example,
+/// the CPU renderers return an opaque sRGB gray of 128 as 128 in [`Self::Rgba8Unorm`].
+/// Normalized integer storage alone does not imply linear-light color.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ImageBufferFormat {
-    /// Unpremultiplied RGBA8 in linear space.
+    /// Unpremultiplied RGBA8 in the renderer’s output encoding.
     Rgba8Unorm,
     /// Unpremultiplied RGBA8 in sRGB space.
     Rgba8UnormSrgb,
-    /// Unpremultiplied BGRA8 in linear space.
+    /// Unpremultiplied BGRA8 in the renderer’s output encoding.
     Bgra8Unorm,
     /// Unpremultiplied BGRA8 in sRGB space.
     Bgra8UnormSrgb,
-    /// Packed 10/10/10/2 RGBA in linear space.
+    /// Packed 10/10/10/2 RGBA in the renderer’s output encoding.
     Rgb10a2Unorm,
     /// Unpremultiplied RGBA16 normalized unsigned integer.
     Rgba16Unorm,
@@ -465,6 +480,101 @@ pub trait ImageRenderer {
         let mut image = RgbaImage::new(width, height);
         self.render_source_into(source, ImageBufferTarget::from_rgba_image(&mut image))?;
         Ok(image)
+    }
+}
+
+/// A renderer's most recently rasterized scene tile.
+///
+/// Use one cache per renderer session. A repeated tile can reuse its pixels at
+/// the same resolution across differently positioned draws. Tiles containing
+/// external images always need fresh pixels.
+#[derive(Debug, Default)]
+pub struct RasterBrushCache {
+    last: Option<Box<(crate::Pattern, peniko::ImageData)>>,
+}
+
+impl RasterBrushCache {
+    /// Prepare a Peniko brush for a renderer that supports repeating images.
+    ///
+    /// Solid colors, gradients and raster images pass through unchanged. Handle any
+    /// renderer-bound external images before calling this helper. For a scene pattern,
+    /// `make_renderer` creates an independent renderer for one isolated tile at the
+    /// scale of the transformed tile axes. An axis over 4096 pixels is rejected before
+    /// allocation. On success `brush_transform` maps the resulting pixel coordinates
+    /// onto the exact authored grid, including a nonzero tile origin.
+    pub fn resolve<R: ImageRenderer>(
+        &mut self,
+        brush: crate::BrushRef<'_>,
+        transform: Affine,
+        brush_transform: &mut Option<Affine>,
+        make_renderer: impl FnOnce(u16, u16) -> R,
+    ) -> Result<peniko::Brush, ImageRendererError> {
+        let crate::BrushRef::Pattern(pattern) = brush else {
+            return brush.as_raster().map(|paint| paint.to_owned()).ok_or(
+                ImageRendererError::Unsupported(RenderUnsupportedError::ExternalImage),
+            );
+        };
+        let placement = brush_transform.unwrap_or(Affine::IDENTITY);
+        let tile = pattern.tile();
+        let [a, b, c, d, _, _] = (transform * placement).as_coeffs();
+        let extent = Vec2::new(
+            Vec2::new(a, b).hypot() * tile.width(),
+            Vec2::new(c, d).hypot() * tile.height(),
+        )
+        .ceil();
+        let unsupported = || ImageRendererError::Unsupported(RenderUnsupportedError::Pattern);
+        if !extent.is_finite()
+            || extent.x > 4096.
+            || extent.y > 4096.
+            || tile.width() <= 0.
+            || tile.height() <= 0.
+        {
+            return Err(unsupported());
+        }
+        let size = Vec2::new(extent.x.max(1.), extent.y.max(1.));
+        let pixel_to_tile = Affine::translate(tile.origin().to_vec2())
+            * Affine::scale_non_uniform(tile.width() / size.x, tile.height() / size.y);
+        let to_pixels = pixel_to_tile.inverse();
+        if !to_pixels.is_finite() {
+            return Err(unsupported());
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "integer tile dimensions in 1..=4096"
+        )]
+        let (width, height) = (size.x as u16, size.y as u16);
+        let adjusted = placement * pixel_to_tile;
+        if !adjusted.is_finite() {
+            return Err(unsupported());
+        }
+        let repeat = |image| {
+            peniko::Brush::Image(peniko::ImageBrush::new(image).with_extend(peniko::Extend::Repeat))
+        };
+        if let Some((cached, pixels)) = self.last.as_deref()
+            && core::ptr::eq(cached.scene(), pattern.scene())
+            && pixels.width == u32::from(width)
+            && pixels.height == u32::from(height)
+        {
+            *brush_transform = Some(adjusted);
+            return Ok(repeat(pixels.clone()));
+        }
+        let mut source =
+            |sink: &mut dyn PaintSink| record::replay_transformed(pattern.scene(), sink, to_pixels);
+        let pixels =
+            make_renderer(width, height).render_source(&mut source, width.into(), height.into())?;
+        let image = peniko::ImageData {
+            data: peniko::Blob::from(pixels.data),
+            format: peniko::ImageFormat::Rgba8,
+            alpha_type: peniko::ImageAlphaType::Alpha,
+            width: pixels.width,
+            height: pixels.height,
+        };
+        if !pattern.has_external_images() {
+            self.last = Some(Box::new((pattern.clone(), image.clone())));
+        }
+        *brush_transform = Some(adjusted);
+        Ok(repeat(image))
     }
 }
 

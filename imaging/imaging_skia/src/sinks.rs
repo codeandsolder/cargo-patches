@@ -42,19 +42,19 @@ fn paint_sink_fill(
     }
 
     set_matrix(canvas, draw.transform);
-    if draw.brush.as_raster().is_none() {
-        state.set_error_once(Error::UnsupportedExternalImage);
-        return;
-    }
-    let Some(mut sk_paint) = brush_to_paint(
+    let mut sk_paint = match brush_to_paint(
         draw.brush,
         draw.composite.alpha,
         draw.brush_transform.unwrap_or(Affine::IDENTITY),
         image_cache,
-    ) else {
-        state.set_error_once(Error::Internal("invalid image brush"));
-        return;
+    ) {
+        Ok(paint) => paint,
+        Err(error) => {
+            state.set_error_once(error);
+            return;
+        }
     };
+    sk_paint.set_anti_alias(draw.anti_aliasing.is_enabled());
     sk_paint.set_blend_mode(map_blend_mode(&draw.composite.blend));
     sk_paint.set_style(sk::PaintStyle::Fill);
 
@@ -101,20 +101,36 @@ fn paint_sink_stroke(
         return;
     }
 
-    set_matrix(canvas, draw.transform);
-    if draw.brush.as_raster().is_none() {
-        state.set_error_once(Error::UnsupportedExternalImage);
+    // The native stroke has a single cap for both ends.
+    if draw.stroke.start_cap != draw.stroke.end_cap {
+        let outline = kurbo::stroke(
+            draw.shape.to_path(state.tolerance).iter(),
+            draw.stroke,
+            &kurbo::StrokeOpts::default(),
+            state.tolerance,
+        );
+        let fill = FillRef::new(outline, draw.brush)
+            .anti_aliasing(draw.anti_aliasing)
+            .transform(draw.transform)
+            .brush_transform(draw.brush_transform)
+            .composite(draw.composite);
+        paint_sink_fill(canvas, state, image_cache, fill);
         return;
     }
-    let Some(mut sk_paint) = brush_to_paint(
+    set_matrix(canvas, draw.transform);
+    let mut sk_paint = match brush_to_paint(
         draw.brush,
         draw.composite.alpha,
         draw.brush_transform.unwrap_or(Affine::IDENTITY),
         image_cache,
-    ) else {
-        state.set_error_once(Error::Internal("invalid image brush"));
-        return;
+    ) {
+        Ok(paint) => paint,
+        Err(error) => {
+            state.set_error_once(error);
+            return;
+        }
     };
+    sk_paint.set_anti_alias(draw.anti_aliasing.is_enabled());
     sk_paint.set_blend_mode(map_blend_mode(&draw.composite.blend));
     apply_stroke_style(&mut sk_paint, draw.stroke);
 

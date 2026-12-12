@@ -69,7 +69,7 @@
 //! cargo run -p imaging_cli -- replay scene.imgscene out.png
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fmt;
 use std::io::{Read, Seek, Write};
 
@@ -169,7 +169,7 @@ impl SceneArchive {
 
     /// Capture a drawing with immutable snapshots of its live external images.
     ///
-    /// The callback runs once per referenced handle, including images used by masks and filters.
+    /// The callback runs once per referenced handle, including images in patterns, masks and filters.
     /// Provide the raster pixels that were available to the captured frame. The snapshot must
     /// match the handle's dimensions and alpha encoding. A missing snapshot fails the capture.
     pub fn capture_with_images(
@@ -410,9 +410,9 @@ pub enum SceneArchiveError {
     ExternalImage(ExternalImage),
     /// The supplied snapshot disagrees with the external image handle or its pixel layout.
     InvalidExternalSnapshot(ExternalImage),
-    /// A mask or filter-image scene exceeds the supported nesting depth.
+    /// A pattern, mask or filter-image scene exceeds the supported nesting depth.
     SubsceneDepthExceeded,
-    /// A mask or filter image references a missing or already used subscene ID.
+    /// A subscene ID is missing, cyclic, or assigned to incompatible definitions.
     InvalidSubsceneId(u32),
     /// The frame dimensions are outside the supported replay range.
     InvalidFrameSize {
@@ -471,7 +471,7 @@ impl fmt::Display for SceneArchiveError {
             Self::SubsceneDepthExceeded => {
                 f.write_str("scene exceeds the archive's subscene depth limit")
             }
-            Self::InvalidSubsceneId(id) => write!(f, "missing or repeated subscene ID {id}"),
+            Self::InvalidSubsceneId(id) => write!(f, "missing or conflicting subscene ID {id}"),
             Self::InvalidFrameSize { width, height } => {
                 write!(f, "replay size {width}x{height} is out of range")
             }
@@ -659,17 +659,37 @@ impl<'a> ResourceCollector<'a> {
 struct EncodingSink<'a, 'resources> {
     collector: &'a mut ResourceCollector<'resources>,
     commands: Vec<CommandDto>,
+    // Replay borrows definitions from one immutable Scene. Their addresses
+    // identify them only during this replay and never enter the archive.
+    definitions: HashMap<*const record::Scene, SubsceneId>,
     error: Option<SceneArchiveError>,
 }
 
 impl EncodingSink<'_, '_> {
+    fn definition(&mut self, scene: &record::Scene) -> Result<SubsceneId, SceneArchiveError> {
+        match self.definitions.entry(std::ptr::from_ref(scene)) {
+            Entry::Occupied(entry) => Ok(*entry.get()),
+            Entry::Vacant(entry) => Ok(*entry.insert(self.collector.add_subscene(scene)?)),
+        }
+    }
+
     fn brush(&mut self, brush: BrushRef<'_>) -> Option<SerializableBrush> {
         if self.error.is_some() {
             return None;
         }
         match brush {
-            BrushRef::Solid(color) => Some(peniko::Brush::Solid(color)),
-            BrushRef::Gradient(gradient) => Some(peniko::Brush::Gradient(gradient.clone())),
+            BrushRef::Solid(color) => Some(SerializableBrush::Solid(color)),
+            BrushRef::Gradient(gradient) => Some(SerializableBrush::Gradient(gradient.clone())),
+            BrushRef::Pattern(pattern) => match self.definition(pattern.scene()) {
+                Ok(scene) => Some(SerializableBrush::Pattern {
+                    scene,
+                    tile: pattern.tile(),
+                }),
+                Err(error) => {
+                    self.error = Some(error);
+                    None
+                }
+            },
             BrushRef::Image(brush) => {
                 let image = match brush.image {
                     ImageRef::Raster(image) => self.collector.register_image(image),
@@ -683,7 +703,7 @@ impl EncodingSink<'_, '_> {
                         }
                     }
                 };
-                Some(peniko::Brush::Image(ImageBrush {
+                Some(SerializableBrush::Image(ImageBrush {
                     image,
                     sampler: brush.sampler,
                 }))
@@ -730,7 +750,7 @@ impl PaintSink for EncodingSink<'_, '_> {
             }
         };
         let mask = match group.mask {
-            Some(mask) => match self.collector.add_subscene(mask.mask.scene) {
+            Some(mask) => match self.definition(mask.mask.scene) {
                 Ok(scene) => Some(AppliedMaskDto {
                     mode: mask.mask.mode.into(),
                     scene,
@@ -748,6 +768,12 @@ impl PaintSink for EncodingSink<'_, '_> {
             clip: group.clip.map(clip_ref_to_dto),
             mask,
             filters,
+            backdrop_filters: group
+                .backdrop_filters
+                .iter()
+                .copied()
+                .map(FilterDto::from)
+                .collect(),
             filter_transform: group.filter_transform,
             composite: group.composite.into(),
         }));
@@ -766,6 +792,7 @@ impl PaintSink for EncodingSink<'_, '_> {
             fill_rule: draw.fill_rule,
             brush,
             brush_transform: draw.brush_transform,
+            aliased: !draw.anti_aliasing.is_enabled(),
             shape: geometry_ref_to_dto(draw.shape),
             composite: draw.composite.into(),
         }));
@@ -780,6 +807,7 @@ impl PaintSink for EncodingSink<'_, '_> {
             stroke: draw.stroke.clone(),
             brush,
             brush_transform: draw.brush_transform,
+            aliased: !draw.anti_aliasing.is_enabled(),
             shape: geometry_ref_to_dto(draw.shape),
             composite: draw.composite.into(),
         }));
@@ -804,11 +832,12 @@ impl PaintSink for EncodingSink<'_, '_> {
                 transform: draw.transform,
                 glyph_transform: draw.glyph_transform,
                 brush_transform: draw.brush_transform,
+                aliased: !draw.anti_aliasing.is_enabled(),
                 font_embolden: draw.font_embolden,
                 font_size: draw.font_size,
-                hint: draw.hint,
+                pixel_snap: draw.pixel_snap.into(),
                 normalized_coords: draw.normalized_coords.to_vec(),
-                style: draw.style.clone(),
+                style: draw.style.into(),
                 glyphs,
                 brush,
                 composite: draw.composite.into(),
@@ -882,7 +911,7 @@ impl LoadedResources {
 }
 
 // The on-disk scene table is flat. Cap semantic nesting because validation and replay
-// descend into the reconstructed mask and filter-image scenes.
+// descend into the reconstructed pattern, mask and filter-image scenes.
 const MAX_SUBSCENE_DEPTH: usize = 32;
 
 fn check_depth(depth: usize) -> Result<(), SceneArchiveError> {
@@ -894,12 +923,24 @@ fn check_depth(depth: usize) -> Result<(), SceneArchiveError> {
 
 fn check_source_depth(scene: &record::Scene, depth: usize) -> Result<(), SceneArchiveError> {
     check_depth(depth)?;
+    let mut checked_masks = HashSet::new();
+    let mut checked_patterns = HashSet::new();
     for command in scene.commands() {
+        if let record::Command::Draw(id) = *command {
+            if let Some(Brush::Pattern(pattern)) = scene.draw_op(id).brush()
+                && checked_patterns.insert(std::ptr::from_ref(pattern.scene()))
+            {
+                check_source_depth(pattern.scene(), depth + 1)?;
+            }
+            continue;
+        }
         let record::Command::PushGroup(id) = *command else {
             continue;
         };
         let group = scene.group(id);
-        if let Some(mask) = &group.mask {
+        if let Some(mask) = &group.mask
+            && checked_masks.insert(mask.mask)
+        {
             check_source_depth(&scene.mask(mask.mask).scene, depth + 1)?;
         }
         if let FilterEffects::Graph(graph) = &group.filters {
@@ -919,6 +960,7 @@ fn encode_scene(
 ) -> Result<SerializableScene, SceneArchiveError> {
     let mut sink = EncodingSink {
         collector,
+        definitions: HashMap::new(),
         commands: Vec::new(),
         error: None,
     };
@@ -960,6 +1002,10 @@ fn decode_scene(
     depth: usize,
 ) -> Result<record::Scene, SceneArchiveError> {
     let mut out = record::Scene::new();
+    // Pattern and mask IDs belong to this parent only. A different parent must claim
+    // its own subscene through SceneDecoder::subscene.
+    let mut masks = HashMap::new();
+    let mut patterns = HashMap::new();
     for command in &scene.commands {
         match command {
             CommandDto::PushContext(context) => {
@@ -971,12 +1017,12 @@ fn decode_scene(
             }
             CommandDto::PopClip => out.pop_clip(),
             CommandDto::PushGroup(group) => {
-                let group = decode_group(group, decoder, depth, &mut out)?;
+                let group = decode_group(group, decoder, depth, &mut out, &mut masks)?;
                 out.push_group(group);
             }
             CommandDto::PopGroup => out.pop_group(),
             CommandDto::Draw(draw) => {
-                out.draw(decode_draw(draw, &decoder.resources)?);
+                out.draw(decode_draw(draw, decoder, depth, &mut patterns)?);
             }
         }
     }
@@ -988,13 +1034,14 @@ fn decode_group(
     decoder: &mut SceneDecoder<'_>,
     depth: usize,
     scene: &mut record::Scene,
+    masks: &mut HashMap<SubsceneId, record::MaskId>,
 ) -> Result<record::Group, SceneArchiveError> {
     Ok(record::Group {
         clip: group.clip.clone().map(|clip| clip.into_record()),
         mask: group
             .mask
             .as_ref()
-            .map(|mask| decode_applied_mask(mask, decoder, depth, scene))
+            .map(|mask| decode_applied_mask(mask, decoder, depth, scene, masks))
             .transpose()?,
         filters: match &group.filters {
             FiltersDto::Chain(chain) => {
@@ -1004,6 +1051,12 @@ fn decode_group(
                 FilterEffects::Graph(Box::new(graph.restore(decoder, depth)?))
             }
         },
+        backdrop_filters: group
+            .backdrop_filters
+            .iter()
+            .copied()
+            .map(Into::into)
+            .collect(),
         filter_transform: group.filter_transform,
         composite: group.composite.into(),
     })
@@ -1014,22 +1067,41 @@ fn decode_applied_mask(
     decoder: &mut SceneDecoder<'_>,
     depth: usize,
     scene: &mut record::Scene,
+    masks: &mut HashMap<SubsceneId, record::MaskId>,
 ) -> Result<record::AppliedMask, SceneArchiveError> {
-    let transform = mask.transform;
-    let mask = record::Mask {
-        mode: mask.mode.into(),
-        scene: decoder.subscene(mask.scene, depth + 1)?,
+    let mode = mask.mode.into();
+    let mask_id = match masks.entry(mask.scene) {
+        Entry::Occupied(entry) => {
+            let id = *entry.get();
+            if scene.mask(id).mode != mode {
+                return Err(SceneArchiveError::InvalidSubsceneId(mask.scene.0));
+            }
+            id
+        }
+        Entry::Vacant(entry) => {
+            let definition = record::Mask::new(mode, decoder.subscene(mask.scene, depth + 1)?);
+            *entry.insert(scene.define_mask(definition))
+        }
     };
-    let mask_id = scene.define_mask(mask);
     Ok(record::AppliedMask {
         mask: mask_id,
-        transform,
+        transform: mask.transform,
     })
+}
+
+fn decode_anti_aliasing(aliased: bool) -> imaging::AntiAliasing {
+    if aliased {
+        imaging::AntiAliasing::Disabled
+    } else {
+        imaging::AntiAliasing::Enabled
+    }
 }
 
 fn decode_draw(
     draw: &DrawDto,
-    resources: &LoadedResources,
+    decoder: &mut SceneDecoder<'_>,
+    depth: usize,
+    patterns: &mut HashMap<SubsceneId, imaging::Pattern>,
 ) -> Result<record::Draw, SceneArchiveError> {
     Ok(match draw {
         DrawDto::Fill {
@@ -1037,13 +1109,15 @@ fn decode_draw(
             fill_rule,
             brush,
             brush_transform,
+            aliased,
             shape,
             composite,
         } => record::Draw::Fill {
             transform: *transform,
             fill_rule: *fill_rule,
-            brush: brush_from_dto(brush, resources)?,
+            brush: brush_from_dto(brush, decoder, depth, patterns)?,
             brush_transform: *brush_transform,
+            anti_aliasing: decode_anti_aliasing(*aliased),
             shape: shape.clone().into(),
             composite: (*composite).into(),
         },
@@ -1052,28 +1126,31 @@ fn decode_draw(
             stroke,
             brush,
             brush_transform,
+            aliased,
             shape,
             composite,
         } => record::Draw::Stroke {
             transform: *transform,
             stroke: stroke.clone(),
-            brush: brush_from_dto(brush, resources)?,
+            brush: brush_from_dto(brush, decoder, depth, patterns)?,
             brush_transform: *brush_transform,
+            anti_aliasing: decode_anti_aliasing(*aliased),
             shape: shape.clone().into(),
             composite: (*composite).into(),
         },
         DrawDto::GlyphRun(run) => record::Draw::GlyphRun(record::GlyphRun {
-            font: resources.font(run.font)?,
+            font: decoder.resources.font(run.font)?,
             transform: run.transform,
             glyph_transform: run.glyph_transform,
             brush_transform: run.brush_transform,
+            anti_aliasing: decode_anti_aliasing(run.aliased),
             font_embolden: run.font_embolden,
             font_size: run.font_size,
-            hint: run.hint,
+            pixel_snap: run.pixel_snap.into(),
             normalized_coords: run.normalized_coords.clone(),
-            style: run.style.clone(),
+            style: (&run.style).into(),
             glyphs: run.glyphs.iter().copied().map(Into::into).collect(),
-            brush: brush_from_dto(&run.brush, resources)?,
+            brush: brush_from_dto(&run.brush, decoder, depth, patterns)?,
             composite: run.composite.into(),
         }),
         DrawDto::BlurredRoundedRect(draw) => {
@@ -1116,13 +1193,32 @@ fn clip_ref_to_dto(clip: ClipRef<'_>) -> format::ClipDto {
 
 fn brush_from_dto(
     brush: &SerializableBrush,
-    resources: &LoadedResources,
+    decoder: &mut SceneDecoder<'_>,
+    depth: usize,
+    patterns: &mut HashMap<SubsceneId, imaging::Pattern>,
 ) -> Result<Brush, SceneArchiveError> {
     Ok(match brush {
-        peniko::Brush::Solid(color) => Brush::Solid(*color),
-        peniko::Brush::Gradient(gradient) => Brush::Gradient(gradient.clone()),
-        peniko::Brush::Image(image) => Brush::Image(imaging::ImageBrush {
-            image: resources.image(image.image)?.into(),
+        SerializableBrush::Pattern { scene, tile } => {
+            let pattern = match patterns.entry(*scene) {
+                Entry::Occupied(entry) => {
+                    if entry.get().tile() != *tile {
+                        return Err(SceneArchiveError::InvalidSubsceneId(scene.0));
+                    }
+                    entry.get().clone()
+                }
+                Entry::Vacant(entry) => entry
+                    .insert(imaging::Pattern::new(
+                        decoder.subscene(*scene, depth + 1)?,
+                        *tile,
+                    ))
+                    .clone(),
+            };
+            Brush::Pattern(pattern)
+        }
+        SerializableBrush::Solid(color) => Brush::Solid(*color),
+        SerializableBrush::Gradient(gradient) => Brush::Gradient(gradient.clone()),
+        SerializableBrush::Image(image) => Brush::Image(imaging::ImageBrush {
+            image: decoder.resources.image(image.image)?.into(),
             sampler: image.sampler,
         }),
     })
@@ -1329,7 +1425,7 @@ mod tests {
     use imaging::Painter;
     use imaging::record::{Glyph, Scene};
     use kurbo::{Affine, BezPath, Rect, Stroke};
-    use peniko::{Color, Fill, FontData, Gradient, ImageAlphaType, ImageData, ImageFormat, Style};
+    use peniko::{Color, FontData, Gradient, ImageAlphaType, ImageData, ImageFormat};
 
     fn sample_font() -> FontData {
         FontData::new(Blob::from(vec![0_u8, 1, 2, 3, 4, 5]), 0)
@@ -1401,9 +1497,9 @@ mod tests {
         painter
             .glyphs(&font, Color::BLACK)
             .font_size(14.0)
-            .hint(true)
+            .pixel_snap(imaging::GlyphPixelSnap::Hinted)
             .normalized_coords(&[100])
-            .draw(&Style::Fill(Fill::NonZero), glyphs);
+            .fill_glyphs(glyphs);
 
         scene
     }
@@ -1500,7 +1596,36 @@ mod tests {
     }
 
     #[test]
-    fn repeated_subscene_id_is_rejected() {
+    fn pattern_tiles_share_one_subscene_and_reject_cycles() {
+        let rect = Rect::new(1., 2., 5., 6.);
+        let mut tile = Scene::new();
+        Painter::new(&mut tile).with_context("stripe", None, |p| p.fill_rect(rect, Color::WHITE));
+        let pattern = imaging::Pattern::new(tile, rect);
+        let mut scene = Scene::new();
+        let mut painter = Painter::new(&mut scene);
+        painter.fill_rect(rect, &pattern);
+        painter
+            .stroke(rect, &Stroke::new(2.), &pattern)
+            .brush_transform(Some(Affine::rotate(0.25)))
+            .draw();
+        let archive = SceneArchive::capture(&scene, 12, 12).unwrap();
+        assert_eq!(archive.scene.subscenes.len(), 1);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        archive.write_to(&mut bytes).unwrap();
+        bytes.set_position(0);
+        let mut decoded = SceneArchive::read_from(bytes).unwrap();
+        let rebuilt = decoded.to_scene().unwrap();
+        assert_eq!(rebuilt, scene);
+        assert_eq!(SceneArchive::capture(&rebuilt, 12, 12).unwrap(), archive);
+        decoded.scene.subscenes[0] = decoded.scene.root.clone();
+        assert!(matches!(
+            decoded.to_scene(),
+            Err(SceneArchiveError::InvalidSubsceneId(0))
+        ));
+    }
+
+    #[test]
+    fn shared_mask_cannot_change_mode_or_parent() {
         let mut scene = Scene::new();
         let bounds = Rect::new(0.0, 0.0, 2.0, 2.0);
         Painter::new(&mut scene).with_masked_group(
@@ -1510,19 +1635,56 @@ mod tests {
         );
         let mut archive = SceneArchive::capture(&scene, 2, 2).unwrap();
 
-        let commands = &mut archive.scene.root.commands;
-        let first_group = commands
+        let first_group = archive
+            .scene
+            .root
+            .commands
             .iter()
             .find(|command| matches!(command, CommandDto::PushGroup(_)))
             .unwrap()
             .clone();
-        commands.push(first_group);
-        commands.push(CommandDto::PopGroup);
+        let rejected = |archive: &SceneArchive| {
+            assert!(matches!(
+                archive.to_scene(),
+                Err(SceneArchiveError::InvalidSubsceneId(0))
+            ));
+        };
 
-        assert!(matches!(
-            archive.to_scene(),
-            Err(SceneArchiveError::InvalidSubsceneId(0))
-        ));
+        let mut conflicting = first_group.clone();
+        let CommandDto::PushGroup(group) = &mut conflicting else {
+            unreachable!()
+        };
+        group.mask.as_mut().unwrap().mode = format::MaskModeDto::Luminance;
+        let mut changed_mode = archive.clone();
+        changed_mode
+            .scene
+            .root
+            .commands
+            .extend([conflicting, CommandDto::PopGroup]);
+        rejected(&changed_mode);
+
+        // The mask cannot claim its own definition while it is being decoded.
+        let mut cycle = archive.clone();
+        cycle.scene.subscenes[0]
+            .commands
+            .extend([first_group.clone(), CommandDto::PopGroup]);
+        rejected(&cycle);
+
+        // A second mask cannot claim a definition already used by the root.
+        let mut second_group = first_group.clone();
+        let CommandDto::PushGroup(group) = &mut second_group else {
+            unreachable!()
+        };
+        group.mask.as_mut().unwrap().scene = SubsceneId(1);
+        archive.scene.subscenes.push(SerializableScene {
+            commands: vec![first_group, CommandDto::PopGroup],
+        });
+        archive
+            .scene
+            .root
+            .commands
+            .extend([second_group, CommandDto::PopGroup]);
+        rejected(&archive);
     }
 
     #[test]
@@ -1546,8 +1708,8 @@ mod tests {
             painter
                 .glyphs(&font, Color::BLACK)
                 .font_size(18.0)
-                .hint(true)
-                .draw(&Style::Fill(Fill::NonZero), glyphs);
+                .pixel_snap(imaging::GlyphPixelSnap::Hinted)
+                .fill_glyphs(glyphs);
         }
 
         let original = SceneArchive::capture(&scene, 64, 64).unwrap();
@@ -1589,7 +1751,7 @@ mod tests {
             painter
                 .glyphs(&font, Color::BLACK)
                 .font_size(16.0)
-                .draw(&Style::Fill(Fill::NonZero), glyphs);
+                .fill_glyphs(glyphs);
         }
 
         let archive = SceneArchive::from_scene(&scene).unwrap();

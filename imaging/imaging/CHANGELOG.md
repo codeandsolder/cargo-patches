@@ -14,14 +14,57 @@ The latest release notes for `imaging` are for [0.0.2](#002-2026-12-01).
 
 ### Added
 
+- Pass `&Pattern::new(scene, tile)` as a repeating scene brush. Handle the new
+  `Brush::Pattern` and `BrushRef::Pattern` variants in brush matches. Like an external
+  image, a pattern returns `None` from `as_raster()` until the renderer resolves it.
+  Validation reports `InvalidPatternTile` or `InvalidPattern` for invalid inputs.
+
+- `record::Scene::paint_bounds` reports conservative geometric output bounds on demand.
+  Filter chains account for offsets, sharp shadows and alpha-preserving color transforms.
+  Handle `record::PaintBounds::Unknown` by retaining the scene for further analysis.
+  For inspection, `Scene::estimate_paint_bounds` returns a separate
+  `record::PaintBoundsEstimate` with approximate blur and shadow extents.
+  Enable the optional `glyph-bounds` feature to include positioned glyphs using Skrifa.
+  Existing calls to `paint_bounds` remain independent of this feature.
+
+- Use `.anti_aliasing(AntiAliasing::Disabled)` on a fill, stroke or glyph builder for binary
+  edge coverage. When constructing draw payloads directly, add
+  `anti_aliasing: AntiAliasing::Enabled` to retain the default. Handle the new
+  `RenderUnsupportedError::AntiAliasing` in exhaustive matches.
+
 - `render::SceneRenderError` wraps a backend's typed error and authored drawing scopes.
+- Isolated groups can filter pixels already drawn in their parent layer with
+  `GroupRef::with_backdrop_filters`. Skia and TinySkia support backdrop chains.
+  Unsupported effects return `RenderUnsupportedError::BackdropFilter` through the renderer traits.
 
 ### Changed
+
+- Glyph runs now use `GlyphPixelSnap`. Replace `.hint(true)` with
+  `.pixel_snap(GlyphPixelSnap::Hinted)`, and `.hint(false)` with the default
+  `GlyphPixelSnap::None`. Use `GlyphPixelSnap::Baseline` for pixel-aligned text
+  without outline hinting. Direct run literals use `pixel_snap` in place of `hint`.
+
+- Validation now rejects crossed clips and groups. Close them in reverse order of opening
+  or use `Painter::with_clip` and `Painter::with_group`. Handle the new
+  `ValidationErrorKind::PopClipInsideGroup` and `PopGroupInsideClip` variants in exhaustive
+  matches. Diagnostic contexts still nest independently.
+
+- Glyph runs now use `GlyphStyle`. Replace `peniko::Style::Fill(Fill::NonZero)` with
+  `GlyphStyle::Fill` and `peniko::Style::Stroke(stroke)` with `GlyphStyle::Stroke(stroke)`.
+  Use `GlyphRunBuilder::fill_glyphs(glyphs)` for filled text and
+  `stroke_glyphs(&stroke, glyphs)` for outlines. For callers that already store a
+  `GlyphStyle`, use `draw(style.as_ref(), glyphs)`. Draw glyph outlines as paths
+  to apply an even-odd fill.
 
 - `MaskMode::Luminance` now takes a `color_space`. Use
   `MaskMode::Luminance { color_space: MaskColorSpace::Srgb }` for the previous behavior or
   choose `MaskColorSpace::LinearSrgb` for linear-light coverage. Use
   `MaskMode::Luminance { .. }` in matches that accept either encoding.
+
+- `GroupRef` and `record::Group` have a `backdrop_filters` field. Add `backdrop_filters: &[]`
+  to borrowed group literals and `backdrop_filters: Vec::new()` to owned group literals to
+  preserve the previous behavior. Builder calls and literals using `..Default::default()`
+  continue to use a transparent group backdrop by default.
 
 - `Filter::Blur` now carries an `edge_mode`. Use `Filter::blur` or `Filter::blur_xy`
   for the previous transparent-edge behavior, or set `edge_mode: EdgeMode::None`
@@ -44,6 +87,10 @@ The latest release notes for `imaging` are for [0.0.2](#002-2026-12-01).
   pass the appropriate typed `ContextRef` to preserve its identity.
 
 ### Fixed
+
+- Clarified that image buffer formats without an `Srgb` suffix preserve the renderer's
+  output encoding. Callers that require sRGB bytes can request an explicit `Srgb`
+  format where supported. Default readback bytes are unchanged.
 
 - Image brush validation requires nonzero width and height for both raster and external
   images. Match `InvalidImageDimensions { width, height }` to inspect the pixel dimensions.

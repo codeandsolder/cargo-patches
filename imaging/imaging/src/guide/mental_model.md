@@ -29,6 +29,29 @@ Use [`crate::with_context!`] for a labeled scope with a source location, or
 Validation errors and diagnostics can report the active scopes. Context is also preserved
 when you [capture a recording](crate::guide::captures).
 
+## Repeat a scene as a brush
+
+Use [`crate::Pattern`] to repeat a tile across a fill, stroke or glyph run.
+The tile rectangle clips the recorded content and sets the repeat period. Change the
+brush transform to position the grid independently of the geometry. A capture keeps
+the original scene, so replay can choose the tile resolution at the new scale.
+
+Skia uses a repeating picture shader. TinySkia rasterizes one tile at the draw scale.
+The three Vello adapters use Vello CPU to prepare a repeating image. These raster
+paths limit each tile axis to 4096 device pixels. A Vello GPU texture cannot be
+sampled by Vello CPU inside a tile. Capture its pixels first to replay it as a raster.
+
+## Choose bounds for the task
+
+Use [`crate::record::Scene::paint_bounds`] to find the geometric extent of a recording.
+Keep scenes with unknown bounds when culling. Allow for device-space rounding and
+antialiasing, and account separately for filter inputs outside the output region.
+
+For a preview or inspection, [`crate::record::Scene::estimate_paint_bounds`] also
+estimates the spread of blurs and soft shadows. Enable the `glyph-bounds` feature on
+`imaging` to include glyph ink at the recorded font size and variation settings.
+Rendered pixels can fall outside an estimate.
+
 ## Check the drawing and the renderer
 
 A valid scene can ask for a filter that a backend does not support or reference an external image
@@ -43,3 +66,27 @@ Use [`crate::GroupRef::with_filters`] for a sequence of effects or
 [`crate::GroupRef::with_filter_graph`] for effects with branching inputs. To mask combined
 content, use [`crate::Painter::with_masked_group`] with a drawing that supplies alpha or
 luminance. Check backend support before relying on a particular effect or mask mode.
+
+To blur the drawing behind a panel and keep the panel's contents sharp, use
+[`crate::GroupRef::with_backdrop_filters`]. Skia and TinySkia sample the immediate
+parent layer when the group opens. The group's isolated clip limits where the result
+appears. When culling earlier draws, keep pixels outside the panel that the blur
+can sample, even if the panel fills the viewport.
+
+```rust
+use imaging::{ClipRef, Filter, GroupRef, Painter, record::Scene};
+use kurbo::Rect;
+use peniko::Color;
+
+let mut scene = Scene::new();
+let mut painter = Painter::new(&mut scene);
+painter.fill_rect(Rect::new(0., 0., 50., 60.), Color::BLACK);
+painter.fill_rect(Rect::new(50., 0., 100., 60.), Color::WHITE);
+let panel = Rect::new(20., 10., 80., 50.);
+painter.with_group(
+    GroupRef::new()
+        .with_clip(ClipRef::fill(panel))
+        .with_backdrop_filters(&[Filter::blur(4.)]),
+    |p| p.fill_rect(Rect::new(48., 20., 52., 40.), Color::WHITE),
+);
+```
