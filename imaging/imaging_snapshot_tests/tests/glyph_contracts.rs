@@ -379,6 +379,51 @@ fn opacity_sources(renderer: &mut dyn ImageRenderer) {
     }
 }
 
+fn descender(renderer: &mut dyn ImageRenderer, mode: GlyphPixelSnap, y: f64) -> RgbaImage {
+    let id = skrifa::FontRef::new(font().data.as_ref())
+        .unwrap()
+        .charmap()
+        .map('g')
+        .unwrap()
+        .to_u32();
+    let mut scene = Scene::new();
+    Painter::new(&mut scene)
+        .glyphs(font(), Color::WHITE)
+        .font_size(48.)
+        .pixel_snap(mode)
+        .transform(Affine::translate((5., y)))
+        .fill_glyphs([imaging::record::Glyph { id, x: 0., y: 0. }]);
+    renderer.render_source(&mut &scene, 64, 24).unwrap()
+}
+
+fn scroll_across_zero(renderer: &mut dyn ImageRenderer, exact: bool) {
+    for mode in [GlyphPixelSnap::Baseline, GlyphPixelSnap::Hinted] {
+        let before = descender(renderer, mode, -0.5);
+        let after = descender(renderer, mode, 0.5);
+        // The bottom of the descender is visible even with the baseline above
+        // the viewport. Research Vello can change antialiased edge coverage
+        // even between integer origins, so check placement on every renderer.
+        let bottom = |image: &RgbaImage| {
+            image
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .rposition(|p| p[3] >= 128)
+                .expect("visible descender")
+                / 64
+        };
+        assert_eq!(bottom(&before) + 1, bottom(&after), "{mode:?}");
+        if exact {
+            let row = 64 * 4;
+            assert!(
+                before.data[..before.data.len() - row] == after.data[row..],
+                "one-pixel scroll changed {mode:?} text"
+            );
+        }
+    }
+}
+
 fn baseline_snapping(renderer: &mut dyn ImageRenderer) {
     let mut render = |mode, y| {
         let mut scene = Scene::new();
@@ -425,6 +470,12 @@ macro_rules! backend_tests {
                 check(super::opacity_sources);
             }
             #[test]
+            fn scroll_across_zero() {
+                check(|renderer| {
+                    super::scroll_across_zero(renderer, stringify!($backend) != "vello")
+                });
+            }
+            #[test]
             fn baseline_snapping() {
                 check(super::baseline_snapping);
             }
@@ -465,6 +516,20 @@ use imaging_snapshot_tests::gpu;
 backend_tests!(vello, gpu::vello());
 #[cfg(feature = "vello_hybrid")]
 backend_tests!(vello_hybrid, gpu::vello_hybrid());
+
+#[cfg(feature = "tiny_skia")]
+#[test]
+fn tiny_skia_subpixel_mask_is_independent_of_cache_history() {
+    use imaging_tiny_skia::TinySkiaRenderer;
+    let mut renderer = TinySkiaRenderer::new();
+    let _ = descender(&mut renderer, GlyphPixelSnap::None, -0.5);
+    let warm = descender(&mut renderer, GlyphPixelSnap::None, 0.5);
+    let cold = descender(&mut TinySkiaRenderer::new(), GlyphPixelSnap::None, 0.5);
+    assert!(
+        warm == cold,
+        "a glyph cached above the origin changed the next frame"
+    );
+}
 
 #[cfg(feature = "tiny_skia")]
 #[test]

@@ -1,7 +1,9 @@
 // Copyright 2026 the Imaging Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use vello_common::TextureId;
 
 use crate::image_registry::ImageTexture;
 
@@ -12,7 +14,9 @@ use crate::image_registry::ImageTexture;
 #[derive(Debug)]
 pub struct VelloHybridScene {
     pub(crate) native: vello_gpu::Scene,
-    pub(crate) images: Vec<Arc<ImageTexture>>,
+    pub(crate) level: vello_gpu::Level,
+    pub(crate) masks: Vec<crate::luminance::LuminanceMask>,
+    pub(crate) images: HashMap<TextureId, Arc<ImageTexture>>,
     pub(crate) renderer: Option<Arc<()>>,
 }
 
@@ -28,7 +32,9 @@ impl VelloHybridScene {
     pub fn new_with_level(width: u16, height: u16, level: vello_gpu::Level) -> Self {
         Self {
             native: vello_gpu::Scene::new_with(width, height, level),
-            images: Vec::new(),
+            images: HashMap::new(),
+            masks: Vec::new(),
+            level,
             renderer: None,
         }
     }
@@ -37,6 +43,7 @@ impl VelloHybridScene {
     pub fn reset(&mut self) {
         self.native.reset();
         self.images.clear();
+        self.masks.clear();
         self.renderer = None;
     }
 
@@ -47,6 +54,7 @@ impl VelloHybridScene {
             shrink: false,
         });
         self.images.clear();
+        self.masks.clear();
         self.renderer = None;
     }
 

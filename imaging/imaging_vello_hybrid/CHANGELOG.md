@@ -14,12 +14,18 @@ The latest release notes for `imaging_vello_hybrid` are for [0.0.3](#003-2026-12
 
 ### Added
 
+- Use `VelloHybridRenderer::encode_to_target` to preserve the target, clear rectangles,
+  position the scene or supply depth. Existing texture-view calls still clear the full
+  target and need no migration.
+- Render sRGB and linear sRGB luminance masks on the GPU, including live textures.
+  Existing mask commands need no migration.
 - Render scene patterns using one Vello CPU tile of up to 4096 pixels per axis.
   Tile content must be renderable by Vello CPU, which excludes live GPU images.
 - Bind `wgpu::ExternalTexture` input, including video frames, on devices with external-texture support.
 
 ### Changed
 
+- Reuse texture IDs across scenes and avoid scanning previously drawn textures for each image.
 - `VelloHybridRenderer::encode_scene` returns `SceneRenderError<Error>` with authored
   scopes, including those in masks. Match `failure.error` to handle a specific Vello
   Hybrid error.

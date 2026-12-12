@@ -40,7 +40,9 @@ when recording directly into a native [`VelloHybridScene`] and you want the same
 support.
 
 Alpha masks render the mask scene into an isolated `DestIn` layer, preserving its paint,
-blending, and image bindings. Luminance masks remain unsupported by this backend.
+blending, and image bindings. Luminance masks first composite the mask on the GPU,
+then convert its pixels to coverage in sRGB or linear sRGB. Each render uses one
+shared color surface and one RGBA8 coverage texture per luminance mask at scene size.
 
 Filter chains use nested single-primitive layers. Gaussian blurs support independent
 X/Y standard deviations in destination coordinates. Drop shadows require equal
@@ -266,3 +268,10 @@ command encoder. Existing `render_to_texture_view` callers need no migration;
 they still submit immediately. Use the encoding method for timestamp queries or
 to combine rendering and presentation work in one submission. Submit on the same
 device and queue supplied at renderer construction. Discard the encoder on error.
+
+To composite over existing content, pass the native `vello_gpu::RenderTarget` and
+`vello_gpu::RenderOptions` to `encode_to_target`. Select `TargetInit::SrcOver` and
+set `offset` to the desired scene origin in target pixels. The renderer infers the
+target size from the color texture. You can supply a matching `Depth24Plus` view
+for overdraw reduction. Rectangular clears use target coordinates and leave
+subsequent drawing unrestricted.
