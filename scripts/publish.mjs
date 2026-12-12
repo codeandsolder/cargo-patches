@@ -50,6 +50,10 @@ try {
       names.add(pkg.name);
       const source = join(scratch, 'source-' + family + '-' + pkg.name);
       mkdirSync(source);
+      // Isolate every source, including registry archives, from any enclosing
+      // Git worktree. Otherwise git apply may silently skip paths outside the
+      // enclosing repository's current-directory prefix.
+      git(source, 'init', '--quiet');
       let revision;
       let resolvedChecksum;
       if (pkg.version !== undefined) {
@@ -64,7 +68,6 @@ try {
         revision = pkg.version + ' (sha256 ' + actual + ')';
       } else {
         if (!/^[A-Za-z0-9_.-]+$/.test(pkg.branch ?? '') || !sha.test(pkg.rev) || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\.git$/.test(pkg.url) || pkg.checksum !== undefined) die('Invalid Git source');
-        git(source, 'init', '--quiet');
         git(source, 'fetch', '--quiet', '--depth=1', '--no-tags', pkg.url, pkg.rev);
         if (git(source, 'rev-parse', 'FETCH_HEAD') !== pkg.rev) die('Source revision mismatch');
         git(source, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
