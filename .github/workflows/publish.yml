@@ -61,6 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --target-dir "$RUNNER_TEMP/patch-publisher"
+          cargo build --locked --target-dir "$RUNNER_TEMP/patch-publisher"
       - name: Qualify patch families
         run: |
           set -euo pipefail
