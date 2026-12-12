@@ -11,7 +11,7 @@
       "name": "netty",
       "url": "https://github.com/0x676e67/netty.git",
       "branch": "main",
-      "rev": "f3a8ee3c4c24a9d2396a7238cacd1fce6cc41698",
+      "rev": "c8565670b70b11eeee484f55b0f8be6115ed7082",
       "patch": "patches/netty.patch"
     }
   ],
