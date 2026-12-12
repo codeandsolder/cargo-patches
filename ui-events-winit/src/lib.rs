@@ -38,9 +38,9 @@ use ui_events::{
     ScrollDelta,
     keyboard::KeyboardEvent,
     pointer::{
-        PersistentDeviceId, PointerButtonEvent, PointerEvent, PointerGesture, PointerGestureEvent,
-        PointerId, PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
-        TapCounter,
+        PersistentDeviceId, PointerButton, PointerButtonEvent, PointerButtons, PointerEvent,
+        PointerGesture, PointerGestureEvent, PointerId, PointerInfo, PointerScrollEvent,
+        PointerState, PointerType, PointerUpdate, TapCounter,
     },
 };
 use winit::{
@@ -149,6 +149,7 @@ impl WindowEventReducer {
                 self.touches.clear();
                 self.primary_state.buttons = Default::default();
                 self.primary_state.count = 0;
+                self.primary_state.pressure = 0.0;
                 self.modifiers = ModifiersState::empty();
                 self.primary_state.modifiers = Default::default();
                 None
@@ -179,41 +180,28 @@ impl WindowEventReducer {
                     },
                 )))
             }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button,
-                ..
-            } => {
+            WindowEvent::MouseInput { state, button, .. } => {
                 let button = pointer::try_from_winit_button(*button);
                 if let Some(button) = button {
-                    self.primary_state.buttons.insert(button);
+                    match state {
+                        ElementState::Pressed => self.primary_state.buttons.insert(button),
+                        ElementState::Released => self.primary_state.buttons.remove(button),
+                    }
                 }
-
-                Some(WindowEventTranslation::Pointer(PointerEvent::Down(
-                    PointerButtonEvent {
-                        pointer: PRIMARY_MOUSE,
-                        button,
-                        state: self.primary_state.clone(),
-                    },
-                )))
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button,
-                ..
-            } => {
-                let button = pointer::try_from_winit_button(*button);
-                if let Some(button) = button {
-                    self.primary_state.buttons.remove(button);
-                }
-
-                Some(WindowEventTranslation::Pointer(PointerEvent::Up(
-                    PointerButtonEvent {
-                        pointer: PRIMARY_MOUSE,
-                        button,
-                        state: self.primary_state.clone(),
-                    },
-                )))
+                self.primary_state.pressure = if self.primary_state.buttons.is_empty() {
+                    0.0
+                } else {
+                    0.5
+                };
+                let edge = PointerButtonEvent {
+                    pointer: PRIMARY_MOUSE,
+                    button,
+                    state: self.primary_state.clone(),
+                };
+                Some(WindowEventTranslation::Pointer(match state {
+                    ElementState::Pressed => PointerEvent::Down(edge),
+                    ElementState::Released => PointerEvent::Up(edge),
+                }))
             }
             WindowEvent::MouseWheel { delta, .. } => Some(WindowEventTranslation::Pointer(
                 PointerEvent::Scroll(PointerScrollEvent {
@@ -261,19 +249,25 @@ impl WindowEventReducer {
                     Cancelled | Ended => self.touches.remove(&key)?,
                 };
 
+                let active = matches!(phase, Started | Moved);
                 let state = PointerState {
                     time,
                     scale_factor,
                     position: *location,
                     modifiers: self.primary_state.modifiers,
-                    pressure: if matches!(phase, Ended | Cancelled) {
-                        0.0
+                    buttons: if active {
+                        PointerButton::Primary.into()
                     } else {
-                        match force {
-                            Some(Force::Calibrated { force, .. }) => (force * 0.5) as f32,
-                            Some(Force::Normalized(q)) => *q as f32,
-                            _ => 0.5,
-                        }
+                        PointerButtons::new()
+                    },
+                    pressure: if active {
+                        force
+                            .as_ref()
+                            .map(Force::normalized)
+                            .filter(|value| value.is_finite())
+                            .map_or(0.5, |value| value.clamp(0.0, 1.0) as f32)
+                    } else {
+                        0.0
                     },
                     ..Default::default()
                 };
@@ -281,7 +275,7 @@ impl WindowEventReducer {
                 Some(WindowEventTranslation::Pointer(match phase {
                     Started => PointerEvent::Down(PointerButtonEvent {
                         pointer,
-                        button: None,
+                        button: Some(PointerButton::Primary),
                         state,
                     }),
                     Moved => PointerEvent::Move(PointerUpdate {
@@ -293,7 +287,7 @@ impl WindowEventReducer {
                     Cancelled => PointerEvent::Cancel(pointer),
                     Ended => PointerEvent::Up(PointerButtonEvent {
                         pointer,
-                        button: None,
+                        button: Some(PointerButton::Primary),
                         state,
                     }),
                 }))
