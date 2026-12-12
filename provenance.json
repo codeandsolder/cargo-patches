@@ -14,6 +14,12 @@
       "patch": "patches/wayland-backend.patch"
     },
     {
+      "name": "ui-events",
+      "version": "0.3.0",
+      "checksum": "e3e29e3e199888d594edd191c5917a2d5c1893b8bf20076c2bf4df7a40a2ee71",
+      "patch": "patches/ui-events.patch"
+    },
+    {
       "name": "ui-events-winit",
       "version": "0.3.0",
       "checksum": "de12c5f7e256ff97aa9a710a5e2fb345bb59302c98d77a3d2f249100d92145d4",
