@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.88"
 name = "cadmpeg-container"
-version = "0.6.12"
+version = "0.7.1"
 build = false
 autolib = false
 autobins = false
@@ -22,7 +22,7 @@ autotests = false
 autobenches = false
 description = "Budgeted compression and archive support for cadmpeg codecs."
 homepage = "https://github.com/cadmpeg/cadmpeg"
-readme = false
+readme = "README.md"
 license = "Apache-2.0"
 repository = "https://github.com/cadmpeg/cadmpeg"
 
@@ -31,7 +31,7 @@ name = "cadmpeg_container"
 path = "src/lib.rs"
 
 [dependencies.cadmpeg-core]
-version = "0.6.12"
+version = "=0.7.1"
 path = "../cadmpeg-core"
 
 [dependencies.crc32fast]
@@ -58,6 +58,7 @@ cast_precision_loss = "deny"
 cast_sign_loss = "deny"
 dbg_macro = "warn"
 disallowed_methods = "allow"
+expect_used = "warn"
 float_cmp = "allow"
 let_underscore_must_use = "deny"
 match_same_arms = "allow"

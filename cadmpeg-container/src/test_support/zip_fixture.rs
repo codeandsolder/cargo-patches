@@ -15,22 +15,22 @@
 #[derive(Debug, Clone)]
 pub(crate) struct RawEntry {
     /// Entry name, written unflagged, so it must be ASCII (bit 11 is left clear).
-    pub(crate) name: String,
+    pub name: String,
     /// ZIP compression method number: 0 stored, 8 deflate, 93 Zstandard, 99 AE-x.
-    pub(crate) method: u16,
+    pub method: u16,
     /// The bytes as stored in the archive, already compressed by `method`.
-    pub(crate) payload: Vec<u8>,
+    pub payload: Vec<u8>,
     /// Size of the payload after decompression.
-    pub(crate) uncompressed_size: u32,
+    pub uncompressed_size: u32,
     /// CRC-32 of the payload after decompression.
-    pub(crate) crc32: u32,
+    pub crc32: u32,
     /// General-purpose bit flag.  Bit 0 is the encrypted bit; a reader must refuse such an
     /// entry, and something has to be able to build one for that refusal to have a fixture.
-    pub(crate) flags: u16,
+    pub flags: u16,
     /// Extra field, written into BOTH headers.  The 0x9901 AE-x record lives here: it names the
     /// real compression method for an entry whose method field says 99, which is how an
     /// encrypted entry can present with the encrypted bit CLEAR.
-    pub(crate) extra: Vec<u8>,
+    pub extra: Vec<u8>,
 }
 
 impl RawEntry {
@@ -289,16 +289,31 @@ fn push_raw_blocks(out: &mut Vec<u8>, plain: &[u8]) {
     }
 }
 
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0_u32; 256];
+    let mut index = 0_usize;
+    let mut value = 0_u32;
+    while index < 256 {
+        let mut crc = value;
+        let mut bit = 0;
+        while bit < 8 {
+            let polynomial = if crc & 1 == 0 { 0 } else { 0xEDB8_8320 };
+            crc = (crc >> 1) ^ polynomial;
+            bit += 1;
+        }
+        table[index] = crc;
+        index += 1;
+        value += 1;
+    }
+    table
+};
+
 /// CRC-32 (IEEE, the ZIP polynomial) of `bytes`, computed here so this crate needs no dependency.
 #[must_use]
 pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
     for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let polynomial = if crc & 1 == 0 { 0 } else { 0xEDB8_8320 };
-            crc = (crc >> 1) ^ polynomial;
-        }
+        crc = (crc >> 8) ^ CRC32_TABLE[usize::from(crc.to_le_bytes()[0] ^ byte)];
     }
     !crc
 }

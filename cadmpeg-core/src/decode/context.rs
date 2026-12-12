@@ -9,16 +9,17 @@ use crate::{CodecError, ReadSeek};
 use super::arena::DecodeArena;
 use super::budget::{DecodeBudget, DepthGuard};
 use super::depth::DecodeDepth;
-use super::error::{ResourceDimension, ResourceFailure, ResourceLimit};
-use super::policy::{
-    DecodePolicy, DECOMPRESSED_PER_EXPAND_BASE, DECOMPRESSED_PER_EXPAND_PER_INPUT_BYTE,
-};
+use super::error::{LimitScope, ResourceDimension, ResourceFailure, ResourceLimit};
+use super::policy::DecodePolicy;
 use super::space::{ByteRange, SpaceId};
 use super::view::{u64_from_index, View};
 
+/// Which decompression allowance a refusal exceeded.
 #[derive(Clone, Copy)]
-enum LimitScope {
-    Global,
+enum ExpansionAllowance {
+    /// The session's cumulative allowance.
+    Total,
+    /// The allowance of one expansion.
     PerExpand,
 }
 
@@ -33,6 +34,7 @@ pub struct DecodeContext<'a> {
     pub(super) budget: DecodeBudget,
     pub(super) derived_spaces: Cell<usize>,
     pub(super) companions: Option<&'a dyn super::companion::Companions>,
+    pub(super) spool: Option<&'a dyn super::spool::Spool>,
 }
 
 impl<'a> DecodeContext<'a> {
@@ -44,6 +46,7 @@ impl<'a> DecodeContext<'a> {
             budget: DecodeBudget::new(*policy, 0),
             derived_spaces: Cell::new(0),
             companions: None,
+            spool: None,
         }
     }
 
@@ -56,7 +59,7 @@ impl<'a> DecodeContext<'a> {
         policy: &DecodePolicy,
         input_bytes: u64,
     ) -> Result<Self, CodecError> {
-        let ctx = Self::new(arena, policy, DecodeDepth::Full);
+        let ctx = Self::new(arena, policy, DecodeDepth::Design);
         ctx.budget
             .charge_input(input_bytes, "admit loaded input length")?;
         Ok(ctx)
@@ -81,15 +84,14 @@ impl<'a> DecodeContext<'a> {
         Ok((ctx, View::over_space(bytes, SpaceId::ROOT)))
     }
 
-    /// Builds a full-depth context over caller-owned root bytes, for fuzz
-    /// targets and tests. The arena still backs any expansions produced during
+    /// Builds a full-depth context over caller-owned root bytes. The arena still backs any expansions produced during
     /// decode.
     pub fn from_root_bytes(
         bytes: &'a [u8],
         arena: &'a DecodeArena,
         policy: &DecodePolicy,
     ) -> Result<(Self, View<'a>), CodecError> {
-        Self::from_root_bytes_at(bytes, arena, policy, DecodeDepth::Full)
+        Self::from_root_bytes_at(bytes, arena, policy, DecodeDepth::Design)
     }
 
     /// Builds a context over caller-owned root bytes that requests `depth`.
@@ -108,7 +110,7 @@ impl<'a> DecodeContext<'a> {
         arena: &'a DecodeArena,
         policy: &DecodePolicy,
     ) -> Result<(Self, View<'a>), ResourceLimit> {
-        Self::from_bytes_limit(bytes, arena, policy, DecodeDepth::Full)
+        Self::from_bytes_limit(bytes, arena, policy, DecodeDepth::Design)
     }
 
     fn from_bytes_limit(
@@ -131,6 +133,7 @@ impl<'a> DecodeContext<'a> {
             budget: DecodeBudget::new(*policy, length),
             derived_spaces: Cell::new(0),
             companions: None,
+            spool: None,
         };
         Ok((ctx, View::over_space(bytes, SpaceId::ROOT)))
     }
@@ -163,14 +166,39 @@ impl<'a> DecodeContext<'a> {
     /// per-input bound that skips one member instead of fusing the session.
     #[must_use]
     pub fn per_expand_allowance(&self) -> u64 {
-        self.budget.proportional_allowance(
-            self.budget
-                .policy()
-                .limits
-                .max_decompressed_bytes_per_expand,
-            DECOMPRESSED_PER_EXPAND_BASE,
-            DECOMPRESSED_PER_EXPAND_PER_INPUT_BYTE,
-        )
+        self.policy()
+            .per_expand_allowance(self.budget.input_bytes())
+    }
+
+    /// Charges `bytes` that the session reads from memory as input, as a
+    /// writer reads its retained source: under `max_input_bytes`, and
+    /// raising the input-proportional allowances as a read root does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::ResourceLimit`] where the input ceiling refuses
+    /// the charge or a refusal already fused the session.
+    pub fn charge_input(&self, bytes: u64, operation: &'static str) -> Result<(), CodecError> {
+        self.budget.charge_input(bytes, operation)
+    }
+
+    /// Opens `bytes`, held in memory, as input of this session: charges them
+    /// as [`Self::charge_input`] does and returns a view over them in an
+    /// address space of their own. A writer reads a buffer it holds through
+    /// this, so the reading counts against the caller's ceilings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::ResourceLimit`] where the input ceiling refuses
+    /// the bytes or a refusal already fused the session.
+    pub fn open_input<'v>(
+        &self,
+        bytes: &'v [u8],
+        operation: &'static str,
+    ) -> Result<View<'v>, CodecError> {
+        self.charge_input(u64_from_index(bytes.len()), operation)?;
+        let space = self.allocate_space()?;
+        Ok(View::over_space(bytes, space))
     }
 
     /// Charges bytes that decoded output keeps for the rest of the session.
@@ -213,22 +241,25 @@ impl<'a> DecodeContext<'a> {
     fn fuse(
         &self,
         reason: ResourceFailure,
-        scope: LimitScope,
+        allowance: ExpansionAllowance,
         amount: u64,
         operation: &'static str,
     ) -> CodecError {
-        let limit = match scope {
-            LimitScope::Global => self.decompression_allowance(),
-            LimitScope::PerExpand => self.per_expand_allowance(),
+        let (scope, limit) = match allowance {
+            ExpansionAllowance::Total => (LimitScope::Session, self.decompression_allowance()),
+            ExpansionAllowance::PerExpand => (LimitScope::Part, self.per_expand_allowance()),
         };
-        self.budget.refuse(
-            ResourceDimension::DecompressedBytes,
-            reason,
-            limit,
-            self.budget.decompressed_used(),
-            amount,
-            operation,
-        )
+        self.budget
+            .refuse_resource(ResourceLimit {
+                scope,
+                dimension: ResourceDimension::DecompressedBytes,
+                reason,
+                limit,
+                used: self.budget.decompressed_used(),
+                additional: amount,
+                operation,
+            })
+            .into()
     }
 
     /// Allocates `count` copies of `value` with fallible allocation.
@@ -254,6 +285,19 @@ impl<'a> DecodeContext<'a> {
     /// Charges admitted entities.
     pub fn charge_entities(&self, count: u64, operation: &'static str) -> Result<(), CodecError> {
         self.budget.charge_entities(count, operation)
+    }
+
+    /// Admits the bytes and records of one optional output together.
+    ///
+    /// If either limit refuses, neither counter advances and the session
+    /// remains usable. A refusal already in force is returned unchanged.
+    pub fn admit_optional(
+        &self,
+        bytes: u64,
+        entities: u64,
+        operation: &'static str,
+    ) -> Result<(), ResourceLimit> {
+        self.budget.admit_optional(bytes, entities, operation)
     }
 
     /// Charges entities newly present since `admitted`, then advances `admitted`.
@@ -315,7 +359,7 @@ impl<'a> DecodeContext<'a> {
             buffer.try_reserve(reserve).map_err(|_| {
                 self.fuse(
                     ResourceFailure::AllocationFailed,
-                    LimitScope::PerExpand,
+                    ExpansionAllowance::PerExpand,
                     u64_from_index(reserve),
                     "begin_expand",
                 )
@@ -337,7 +381,7 @@ impl<'a> DecodeContext<'a> {
             if size > per_expand {
                 return Err(self.fuse(
                     ResourceFailure::BudgetExceeded,
-                    LimitScope::PerExpand,
+                    ExpansionAllowance::PerExpand,
                     size,
                     "begin_expand",
                 ));
@@ -349,7 +393,7 @@ impl<'a> DecodeContext<'a> {
             {
                 return Err(self.fuse(
                     ResourceFailure::BudgetExceeded,
-                    LimitScope::Global,
+                    ExpansionAllowance::Total,
                     size,
                     "begin_expand",
                 ));
@@ -477,6 +521,7 @@ impl<'a> DecodeContext<'a> {
 fn root_limit(reason: ResourceFailure, limit: u64, used: u64) -> ResourceLimit {
     if used <= limit {
         return ResourceLimit {
+            scope: LimitScope::Session,
             dimension: ResourceDimension::InputBytes,
             reason,
             limit,
@@ -487,6 +532,7 @@ fn root_limit(reason: ResourceFailure, limit: u64, used: u64) -> ResourceLimit {
     }
     let additional = used - limit;
     ResourceLimit {
+        scope: LimitScope::Session,
         dimension: ResourceDimension::InputBytes,
         reason,
         limit,
@@ -520,7 +566,7 @@ impl<'a> ExpandWriter<'_, 'a> {
         let new_written = self.written().checked_add(len).ok_or_else(|| {
             self.ctx.fuse(
                 ResourceFailure::BudgetExceeded,
-                LimitScope::PerExpand,
+                ExpansionAllowance::PerExpand,
                 len,
                 "expand_write",
             )
@@ -537,7 +583,7 @@ impl<'a> ExpandWriter<'_, 'a> {
         if new_written > per_expand {
             return Err(self.ctx.fuse(
                 ResourceFailure::BudgetExceeded,
-                LimitScope::PerExpand,
+                ExpansionAllowance::PerExpand,
                 len,
                 "expand_write",
             ));
@@ -546,7 +592,7 @@ impl<'a> ExpandWriter<'_, 'a> {
         self.buffer.try_reserve(data.len()).map_err(|_| {
             self.ctx.fuse(
                 ResourceFailure::AllocationFailed,
-                LimitScope::PerExpand,
+                ExpansionAllowance::PerExpand,
                 len,
                 "expand_write",
             )
@@ -625,7 +671,7 @@ mod tests {
             &mut reader,
             &arena,
             &DecodePolicy::default(),
-            DecodeDepth::Full,
+            DecodeDepth::Design,
         )
         .expect("root is admitted");
         assert_eq!(root.window(), bytes.as_slice());
@@ -640,7 +686,7 @@ mod tests {
                 &mut reader,
                 &arena,
                 &DecodePolicy::default(),
-                DecodeDepth::Full
+                DecodeDepth::Design
             ),
             Err(crate::CodecError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
         ));

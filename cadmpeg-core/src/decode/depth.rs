@@ -3,17 +3,19 @@
 
 use std::fmt;
 
+use cadmpeg_derive::DeserializeName;
 #[cfg(feature = "schema")]
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// How much of the source document a decode transfers.
 ///
 /// Depths are ordered: each one transfers everything a shallower depth
-/// transfers. A caller requests a depth through the decode context, and the
-/// codec records the depth it delivered on the decoded document.
+/// transfers. A caller requests a depth through the decode context; each
+/// depth requests one [`ContentScope`](super::ContentScope), and the decoded
+/// document records the scope it holds.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, DeserializeName,
 )]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -21,14 +23,13 @@ pub enum DecodeDepth {
     /// The container layer only: framing, identity, and native container
     /// records, without entity transfer.
     Container,
-    /// Everything an exchange output consumes: B-rep, tessellation, product
-    /// structure, placements, appearance, PMI, and attributes. Every design
-    /// arena (features, sketches, parameters, configurations, spreadsheets,
-    /// and their topology bindings) is empty.
+    /// The model: everything an exchange output consumes (B-rep,
+    /// tessellation, product structure, placements, appearance, PMI, and
+    /// attributes). Every design and process arena is empty.
     Geometry,
-    /// Everything the codec transfers, including design intent.
+    /// The model, its design, and its manufacturing process.
     #[default]
-    Full,
+    Design,
 }
 
 impl DecodeDepth {
@@ -38,7 +39,7 @@ impl DecodeDepth {
         match self {
             Self::Container => "container",
             Self::Geometry => "geometry",
-            Self::Full => "full",
+            Self::Design => "design",
         }
     }
 }
@@ -56,8 +57,8 @@ mod tests {
     #[test]
     fn depths_order_by_what_they_transfer() {
         assert!(DecodeDepth::Container < DecodeDepth::Geometry);
-        assert!(DecodeDepth::Geometry < DecodeDepth::Full);
-        assert_eq!(DecodeDepth::default(), DecodeDepth::Full);
+        assert!(DecodeDepth::Geometry < DecodeDepth::Design);
+        assert_eq!(DecodeDepth::default(), DecodeDepth::Design);
     }
 
     #[test]
@@ -65,10 +66,10 @@ mod tests {
         for depth in [
             DecodeDepth::Container,
             DecodeDepth::Geometry,
-            DecodeDepth::Full,
+            DecodeDepth::Design,
         ] {
             assert_eq!(
-                serde_json::to_value(depth).expect("depth serializes"),
+                crate::serde_erase::json::to_value(depth).expect("depth serializes"),
                 serde_json::Value::String(depth.to_string())
             );
         }

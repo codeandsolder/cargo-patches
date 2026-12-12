@@ -13,9 +13,13 @@ mod deflate;
 mod depth;
 mod error;
 mod input;
+mod part;
 mod policy;
 mod probe;
+mod scope;
+mod scratch;
 mod space;
+mod spool;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support;
@@ -35,10 +39,13 @@ pub use budget::{work_units, BudgetExhausted, DepthGuard, WorkBudget, WorkBudget
 pub use companion::{Companion, CompanionLoad, Companions};
 pub use context::{DecodeContext, ExpandSpec, ExpandWriter};
 pub use depth::DecodeDepth;
-pub use error::{ResourceDimension, ResourceFailure, ResourceLimit, SourceLocation};
-pub use policy::{DecodeMode, DecodePolicy, InspectOptions, ResourceLimits};
+pub use error::{LimitScope, ResourceDimension, ResourceFailure, ResourceLimit, SourceLocation};
+pub use policy::{DecodePolicy, InspectOptions, ResourceLimits};
 pub use probe::{ParseError, ParseErrorKind};
+pub use scope::{ArenaClass, ArenaClasses, ContentScope, ScopeDependency};
+pub use scratch::ScratchContext;
 pub use space::{ByteRange, SpaceId};
+pub use spool::Spool;
 pub use transaction::{DecodeCheckpoint, DecodeSpaceRebinding, DecodeTrace};
 pub use unique::unique_index;
 pub use view::{

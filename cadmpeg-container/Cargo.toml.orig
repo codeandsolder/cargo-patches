@@ -8,9 +8,10 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
+readme = "README.md"
 
 [dependencies]
-cadmpeg-core = { version = "0.6.12", path = "../cadmpeg-core" }
+cadmpeg-core = { version = "=0.7.1", path = "../cadmpeg-core" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 crc32fast.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
