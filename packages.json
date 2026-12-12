@@ -128,6 +128,11 @@
       "patch": "patches/wayland-backend.patch"
     },
     {
+      "name": "ui-events",
+      "version": "0.3.0",
+      "patch": "patches/ui-events.patch"
+    },
+    {
       "name": "ui-events-winit",
       "version": "0.3.0",
       "patch": "patches/ui-events-winit.patch"
