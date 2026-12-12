@@ -69,6 +69,13 @@ adapters and the comparison renderers resolve one WGPU major, including the
 optional profiler. The temporary source patches can be retired independently
 when their upstream releases adopt WGPU 31.
 
+Vello GPU uploads propagate mapped-buffer failures as render errors, including
+transient pass buffers and texture staging. A partially recorded frame is never
+submitted after a staging failure; the first failure is retained until the
+renderer is replaced. This covers the window before asynchronous device-loss
+notification. The family regression destroys a real device and verifies that
+rendering returns a retained error rather than panicking.
+
 The Wayland modernization family also patches ui-events-winit 0.3.0 to
 stop implicitly enabling Winit's default features. Event conversion must not
 select the application windowing backends or a client-side decoration engine;

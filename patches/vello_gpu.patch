@@ -24,7 +24,7 @@ index ad8809e..1d449ba 100644
      let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
  
 diff --git a/src/lib.rs b/src/lib.rs
-index 2d9564d..5eb099a 100644
+index 2d9564d..34350ea 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -135,6 +135,8 @@ pub use render::{
@@ -45,13 +45,17 @@ index 2d9564d..5eb099a 100644
  pub use resources::Resources;
  pub use scene::{LayersConfig, MemorySettings, RenderSettings, Scene};
  #[cfg(feature = "text")]
-@@ -179,6 +183,9 @@ pub enum RenderError {
+@@ -179,6 +183,13 @@ pub enum RenderError {
      /// A glyph paint referenced an atlas entry that does not exist.
      #[error("Missing atlas entry for {0:?}")]
      MissingAtlasEntry(ImageId),
 +    /// An owned CPU bitmap was not uploaded before GPU rendering.
 +    #[error("CPU bitmap paint must be resolved to a GPU texture before rendering")]
 +    UnresolvedPixmap,
++    /// Staging storage became unavailable before the recorded upload completed.
++    /// The renderer must be retired; a partially recorded frame cannot be reused.
++    #[error("GPU staging map failed: {0}")]
++    StagingMap(alloc::string::String),
      /// An intermediate texture allocation failed.
      #[error(transparent)]
      IntermediateTexture(#[from] IntermediateTextureError),
@@ -84,7 +88,7 @@ index 023f9b9..7f6570f 100644
  pub use wgpu::{
      RenderOptions, RenderTarget, RenderTargetConfig, Renderer, TextureBinding, TextureBindings,
 diff --git a/src/render/wgpu/mod.rs b/src/render/wgpu/mod.rs
-index d8b3233..9f3ff8b 100644
+index d8b3233..2e0dfa7 100644
 --- a/src/render/wgpu/mod.rs
 +++ b/src/render/wgpu/mod.rs
 @@ -132,6 +132,55 @@ pub struct Renderer {
@@ -143,7 +147,15 @@ index d8b3233..9f3ff8b 100644
  impl Renderer {
      /// Creates a new renderer and its persistent resources.
      pub fn new(
-@@ -215,6 +264,7 @@ impl Renderer {
+@@ -172,6 +221,7 @@ impl Renderer {
+         );
+         let gpu_resources = GpuResources::new(
+             device,
++            queue,
+             &programs,
+             &resources.image_cache,
+             RenderSize {
+@@ -215,6 +265,7 @@ impl Renderer {
                  format: wgpu::TextureFormat::Depth24Plus,
                  usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                  view_formats: &[],
@@ -151,9 +163,30 @@ index d8b3233..9f3ff8b 100644
              })
              .create_view(&TextureViewDescriptor::default())
      }
-@@ -263,30 +313,7 @@ impl Renderer {
+@@ -224,11 +275,18 @@ impl Renderer {
+     /// Unlike [`Scene::reset`](crate::Scene::reset), this is not meant to be called every
+     /// frame. Scenes recorded before this call, including ones not yet rendered, must be recorded
+     /// again; rendering them afterwards may draw the wrong glyphs.
++    ///
++    /// A renderer that has failed to map GPU staging storage cannot be reset
++    /// into a usable state. Retire it and create a new device incarnation.
+     pub fn reset_and_shrink(&mut self, resources: &mut Resources) {
++        if self.resources.staging_belt.check().is_err() {
++            return;
++        }
+         resources.clear();
+         self.scene_preparer.reset_and_shrink();
+         self.resources = GpuResources::new(
+             &self.device,
++            &self.queue,
+             &self.programs,
+             &resources.image_cache,
+             self.resources.render_size,
+@@ -262,31 +320,9 @@ impl Renderer {
+         texture_bindings: &TextureBindings,
          options: RenderOptions<'_>,
      ) -> Result<(), RenderError> {
++        self.resources.staging_belt.check()?;
          #[cfg(feature = "text")]
 -        {
 -            resources.before_render(
@@ -183,7 +216,17 @@ index d8b3233..9f3ff8b 100644
  
          let result = self.render_scene(
              scene,
-@@ -310,6 +337,120 @@ impl Renderer {
+@@ -301,6 +337,9 @@ impl Renderer {
+             options.offset,
+         );
+ 
++        // Mapping failure may leave partial frame/cache state. Retire this
++        // renderer, and do not issue further GPU work on the failed path.
++        self.resources.staging_belt.check()?;
+         #[cfg(feature = "text")]
+         resources.after_render(self, |renderer, rect| {
+             clear_atlas_region(renderer, rect);
+@@ -310,6 +349,125 @@ impl Renderer {
          result
      }
  
@@ -193,6 +236,7 @@ index d8b3233..9f3ff8b 100644
 +        resources: &mut Resources,
 +        texture_bindings: &TextureBindings,
 +    ) -> Result<(), RenderError> {
++        self.resources.staging_belt.check()?;
 +        resources.before_render(
 +            self,
 +            |renderer, glyph_renderer, atlas_count, atlas_config, atlas_id| {
@@ -231,6 +275,10 @@ index d8b3233..9f3ff8b 100644
 +        style: OutlineGlyphStyle<'_>,
 +        glyph_ids: &[u32],
 +    ) -> Result<PreparedOutlineGlyphs, PrepareOutlineGlyphsError> {
++        self.resources
++            .staging_belt
++            .check()
++            .map_err(PrepareOutlineGlyphsError::Render)?;
 +        if !style.font_size.is_finite()
 +            || style.font_size <= 0.0
 +            || style
@@ -304,6 +352,536 @@ index d8b3233..9f3ff8b 100644
      /// Render a `scene` directly into an atlas layer.
      ///
      /// This renders the scene's content into the specified atlas layer, which can then
+@@ -339,6 +497,7 @@ impl Renderer {
+         atlas_id: AtlasId,
+         texture_bindings: &TextureBindings,
+     ) -> Result<(), RenderError> {
++        self.resources.staging_belt.check()?;
+         let mut encoder = self
+             .device
+             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+@@ -374,12 +533,13 @@ impl Renderer {
+             (0, 0),
+         );
+         self.scene_preparer.dummy_image_cache = Some(dummy_image_cache);
++        result?;
+ 
+         // Submit immediately so the atlas content is committed before subsequent
+         // render() calls overwrite the shared alpha/config/paint resources.
+         self.queue.submit(Some(encoder.finish()));
+ 
+-        result
++        Ok(())
+     }
+ 
+     fn current_allocations(&self) -> IntermediateTextureAllocations {
+@@ -421,8 +581,12 @@ impl Renderer {
+             current_allocations,
+             |id, image, region| texture_bindings.encode_paint(id, image, region, view.texture()),
+         )?;
+-        self.resources
+-            .prepare_intermediate_textures(&self.device, &self.programs, &schedule);
++        self.resources.prepare_intermediate_textures(
++            &self.device,
++            &self.queue,
++            &self.programs,
++            &schedule,
++        );
+         // TODO: For the time being, we upload the entire alpha buffer as one big chunk. As a future
+         // refinement, we could have a bounded alpha buffer, and break draws when the alpha
+         // buffer fills.
+@@ -459,15 +623,20 @@ impl Renderer {
+             root_load_op: wgpu::LoadOp::Load,
+         };
+ 
+-        ctx.init_root_clear(target_init, root_output_target);
+-
+-        crate::schedule::execute(
+-            &mut ctx,
+-            &mut self.scene_preparer.schedule_storage,
+-            schedule,
+-            root_output_target,
+-        )
+-        .unwrap_or_else(|error| match error {});
++        let result = ctx
++            .init_root_clear(target_init, root_output_target)
++            .and_then(|()| {
++                crate::schedule::execute(
++                    &mut ctx,
++                    &mut self.scene_preparer.schedule_storage,
++                    schedule,
++                    root_output_target,
++                )
++            });
++        if let Err(cause) = result {
++            self.resources.staging_belt.record_failure(&cause);
++            return Err(cause);
++        }
+ 
+         ctx.finish_root_clear();
+ 
+diff --git a/src/render/wgpu/passes/blend.rs b/src/render/wgpu/passes/blend.rs
+index 2f78f54..beb4926 100644
+--- a/src/render/wgpu/passes/blend.rs
++++ b/src/render/wgpu/passes/blend.rs
+@@ -3,9 +3,11 @@
+ 
+ //! The blend pass.
+ 
++use crate::RenderError;
+ use crate::render::wgpu::passes::copy::encode_copy_pass;
+ use crate::render::wgpu::passes::create_texture_op_pipeline;
+ use crate::render::wgpu::passes::{Programs, RendererContext};
++use crate::render::wgpu::resources::create_initialized_buffer;
+ use crate::util::RangedSlice;
+ use crate::{
+     blend::{BlendStrip, GpuBlendInstance},
+@@ -14,7 +16,7 @@ use crate::{
+ };
+ use wgpu::{
+     BindGroup, BindGroupLayout, Device, RenderPassColorAttachment, RenderPassDescriptor,
+-    RenderPipeline, TextureView, TextureViewDescriptor, util::DeviceExt,
++    RenderPipeline, TextureView, TextureViewDescriptor,
+ };
+ 
+ /// Bind group layout and pipeline of the blend pass.
+@@ -138,7 +140,7 @@ impl RendererContext<'_> {
+         blends: RangedSlice<'_, BlendOp>,
+         blend_strips: &[BlendStrip],
+         bindings: BlendPassBindings,
+-    ) {
++    ) -> Result<(), RenderError> {
+         let texture_size = self.texture_size();
+         if !self
+             .resources
+@@ -184,13 +186,14 @@ impl RendererContext<'_> {
+         }
+ 
+         let instance_count = u32::try_from(self.scratch_buffers.blend_instances.len()).unwrap();
+-        let instance_buffer = self
+-            .device
+-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
++        let instance_buffer = create_initialized_buffer(
++            self.device,
++            &wgpu::util::BufferInitDescriptor {
+                 label: Some("Blend Instances Buffer"),
+                 contents: bytemuck::cast_slice(&self.scratch_buffers.blend_instances),
+                 usage: wgpu::BufferUsages::VERTEX,
+-            });
++            },
++        )?;
+ 
+         {
+             let mut render_pass = self.encoder.begin_render_pass(&RenderPassDescriptor {
+@@ -231,6 +234,6 @@ impl RendererContext<'_> {
+             &self.resources.scratch_copy_bind_group,
+             self.resources.layer_view(bindings.target()),
+             "Copy Blend Scratch To Layer",
+-        );
++        )
+     }
+ }
+diff --git a/src/render/wgpu/passes/clear.rs b/src/render/wgpu/passes/clear.rs
+index dd48835..5e9ecd2 100644
+--- a/src/render/wgpu/passes/clear.rs
++++ b/src/render/wgpu/passes/clear.rs
+@@ -3,14 +3,16 @@
+ 
+ //! The clear pass.
+ 
++use crate::RenderError;
+ use crate::render::wgpu::RenderTargetConfig;
+ use crate::render::wgpu::passes::RendererContext;
++use crate::render::wgpu::resources::create_initialized_buffer;
+ use crate::{ClearSettings, render::common::GpuClearInstance, target::DrawPassTarget};
+ use vello_common::color::{AlphaColor, Srgb};
+ use vello_common::geometry::RectU16;
+ use wgpu::{
+     ColorTargetState, ColorWrites, CommandEncoder, Device, PipelineCompilationOptions,
+-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, TextureView, util::DeviceExt,
++    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, TextureView,
+ };
+ 
+ /// Pipelines for clearing rectangles of layer textures and the root target.
+@@ -116,7 +118,11 @@ impl RendererContext<'_> {
+         });
+     }
+ 
+-    pub(crate) fn clear_pass_inner(&mut self, target: DrawPassTarget, settings: ClearSettings<'_>) {
++    pub(crate) fn clear_pass_inner(
++        &mut self,
++        target: DrawPassTarget,
++        settings: ClearSettings<'_>,
++    ) -> Result<(), RenderError> {
+         let color = settings.clear_color();
+ 
+         let view = match target {
+@@ -127,7 +133,7 @@ impl RendererContext<'_> {
+             ClearSettings::Viewport { .. } => {
+                 Self::clear_full_target(self.encoder, view, clear_color(color));
+ 
+-                return;
++                return Ok(());
+             }
+             ClearSettings::Rects { rects, .. } => rects,
+         };
+@@ -166,16 +172,17 @@ impl RendererContext<'_> {
+         );
+ 
+         if self.scratch_buffers.clear_instances.is_empty() {
+-            return;
++            return Ok(());
+         }
+ 
+-        let clear_buffer = self
+-            .device
+-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
++        let clear_buffer = create_initialized_buffer(
++            self.device,
++            &wgpu::util::BufferInitDescriptor {
+                 label: Some("Clear Buffer"),
+                 contents: bytemuck::cast_slice(&self.scratch_buffers.clear_instances),
+                 usage: wgpu::BufferUsages::VERTEX,
+-            });
++            },
++        )?;
+         let mut render_pass = self.encoder.begin_render_pass(&RenderPassDescriptor {
+             label: Some("Clear Rects"),
+             color_attachments: &[Some(RenderPassColorAttachment {
+@@ -198,6 +205,7 @@ impl RendererContext<'_> {
+             0..4,
+             0..u32::try_from(self.scratch_buffers.clear_instances.len()).unwrap(),
+         );
++        Ok(())
+     }
+ }
+ pub(crate) fn clear_color(color: AlphaColor<Srgb>) -> wgpu::Color {
+diff --git a/src/render/wgpu/passes/copy.rs b/src/render/wgpu/passes/copy.rs
+index 58c6dac..d2e39db 100644
+--- a/src/render/wgpu/passes/copy.rs
++++ b/src/render/wgpu/passes/copy.rs
+@@ -3,12 +3,14 @@
+ 
+ //! The copy pass.
+ 
++use crate::RenderError;
+ use crate::copy::GpuCopyInstance;
+ use crate::render::wgpu::passes::Programs;
+ use crate::render::wgpu::passes::create_texture_op_pipeline;
++use crate::render::wgpu::resources::create_initialized_buffer;
+ use wgpu::{
+     BindGroup, BindGroupLayout, CommandEncoder, Device, RenderPassColorAttachment,
+-    RenderPassDescriptor, RenderPipeline, TextureView, util::DeviceExt,
++    RenderPassDescriptor, RenderPipeline, TextureView,
+ };
+ 
+ /// Bind group layout and pipeline of the copy pass.
+@@ -96,12 +98,15 @@ pub(crate) fn encode_copy_pass(
+     source_bind_group: &BindGroup,
+     output_view: &TextureView,
+     label: &'static str,
+-) {
+-    let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+-        label: Some(label),
+-        contents: bytemuck::cast_slice(instances),
+-        usage: wgpu::BufferUsages::VERTEX,
+-    });
++) -> Result<(), RenderError> {
++    let instance_buffer = create_initialized_buffer(
++        device,
++        &wgpu::util::BufferInitDescriptor {
++            label: Some(label),
++            contents: bytemuck::cast_slice(instances),
++            usage: wgpu::BufferUsages::VERTEX,
++        },
++    )?;
+     let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+         label: Some(label),
+         color_attachments: &[Some(RenderPassColorAttachment {
+@@ -122,4 +127,5 @@ pub(crate) fn encode_copy_pass(
+     render_pass.set_bind_group(0, source_bind_group, &[]);
+     render_pass.set_vertex_buffer(0, instance_buffer.slice(..));
+     render_pass.draw(0..4, 0..u32::try_from(instances.len()).unwrap());
++    Ok(())
+ }
+diff --git a/src/render/wgpu/passes/filter.rs b/src/render/wgpu/passes/filter.rs
+index 4862818..ab818ed 100644
+--- a/src/render/wgpu/passes/filter.rs
++++ b/src/render/wgpu/passes/filter.rs
+@@ -7,6 +7,7 @@ use crate::RenderError;
+ use crate::render::wgpu::passes::copy::encode_copy_pass;
+ use crate::render::wgpu::passes::{Programs, RendererContext};
+ use crate::render::wgpu::resources::GpuResources;
++use crate::render::wgpu::resources::create_initialized_buffer;
+ use crate::{
+     filter::{FilterContext, FilterInstanceData, FilterPassPlan},
+     target::{FilterPassBindings, LayerTextureId, TextureParity},
+@@ -15,7 +16,7 @@ use core::fmt::Debug;
+ use wgpu::{
+     BindGroup, BindGroupLayout, ColorTargetState, ColorWrites, CommandEncoder, Device,
+     PipelineCompilationOptions, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+-    Sampler, TextureView, util::DeviceExt,
++    Sampler, TextureView,
+ };
+ 
+ /// Bind group layouts, sampler and pipeline of the filter pass.
+@@ -185,12 +186,12 @@ impl GpuResources {
+         &mut self,
+         encoder: &mut CommandEncoder,
+         filter_context: &FilterContext,
+-    ) {
++    ) -> Result<(), RenderError> {
+         if filter_context.is_empty() {
+-            return;
++            return Ok(());
+         }
+         self.filter_data_texture
+-            .upload(&mut self.staging_belt, encoder, filter_context.as_bytes());
++            .upload(&mut self.staging_belt, encoder, filter_context.as_bytes())
+     }
+ }
+ 
+@@ -199,7 +200,7 @@ impl RendererContext<'_> {
+         &mut self,
+         plan: &FilterPassPlan,
+         bindings: FilterPassBindings,
+-    ) {
++    ) -> Result<(), RenderError> {
+         if !self
+             .resources
+             .filter_pair_bind_groups
+@@ -246,7 +247,7 @@ impl RendererContext<'_> {
+                     &filter_pair_bind_groups.copy_source,
+                     resources.scratch_view(),
+                     "Filter Copy Pass",
+-                );
++                )?;
+             }
+ 
+             for (step_index, instances) in phase.steps().enumerate() {
+@@ -261,9 +262,10 @@ impl RendererContext<'_> {
+                     &filter_pair_bind_groups.inputs[input.texture_parity.get_parity()],
+                     &resources.filter_original_bind_group,
+                     output,
+-                );
++                )?;
+             }
+         }
++        Ok(())
+     }
+ }
+ 
+@@ -276,14 +278,17 @@ pub(crate) fn encode_filter_pass(
+     input_bind_group: &BindGroup,
+     original_texture_bind_group: &BindGroup,
+     output: LayerTextureId,
+-) {
++) -> Result<(), RenderError> {
+     let output_view = resources.layer_view(output);
+     let instance_count = u32::try_from(instances.len()).unwrap();
+-    let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+-        label: Some("Filter Instances Buffer"),
+-        contents: bytemuck::cast_slice(instances),
+-        usage: wgpu::BufferUsages::VERTEX,
+-    });
++    let instance_buffer = create_initialized_buffer(
++        device,
++        &wgpu::util::BufferInitDescriptor {
++            label: Some("Filter Instances Buffer"),
++            contents: bytemuck::cast_slice(instances),
++            usage: wgpu::BufferUsages::VERTEX,
++        },
++    )?;
+ 
+     let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+         label: Some("Apply Filter Pass"),
+@@ -307,6 +312,7 @@ pub(crate) fn encode_filter_pass(
+     render_pass.set_bind_group(2, original_texture_bind_group, &[]);
+     render_pass.set_vertex_buffer(0, instance_buffer.slice(..));
+     render_pass.draw(0..4, 0..instance_count);
++    Ok(())
+ }
+ 
+ pub(crate) fn create_filter_input_bind_group(
+diff --git a/src/render/wgpu/passes/mod.rs b/src/render/wgpu/passes/mod.rs
+index d1c351f..375a956 100644
+--- a/src/render/wgpu/passes/mod.rs
++++ b/src/render/wgpu/passes/mod.rs
+@@ -20,7 +20,7 @@ use crate::render::wgpu::passes::strip::StripPipelines;
+ use crate::render::wgpu::resources::GpuResources;
+ use crate::util::RangedSlice;
+ use crate::{
+-    ClearSettings, GpuStrip, TargetInit,
++    ClearSettings, GpuStrip, RenderError, TargetInit,
+     blend::BlendStrip,
+     filter::FilterPassPlan,
+     render::common::ScratchBuffers,
+@@ -174,18 +174,23 @@ pub(crate) struct RendererContext<'a> {
+ }
+ 
+ impl RendererContext<'_> {
+-    pub(crate) fn init_root_clear(&mut self, target_init: TargetInit<'_>, root_target: RootTarget) {
++    pub(crate) fn init_root_clear(
++        &mut self,
++        target_init: TargetInit<'_>,
++        root_target: RootTarget,
++    ) -> Result<(), RenderError> {
+         self.root_load_op = match target_init {
+             TargetInit::SrcOver => wgpu::LoadOp::Load,
+             TargetInit::Clear(ClearSettings::Viewport { color }) => {
+                 wgpu::LoadOp::Clear(clear_color(color))
+             }
+             TargetInit::Clear(clear @ ClearSettings::Rects { .. }) => {
+-                self.clear_pass_inner(DrawPassTarget::Root(root_target), clear);
++                self.clear_pass_inner(DrawPassTarget::Root(root_target), clear)?;
+ 
+                 wgpu::LoadOp::Load
+             }
+         };
++        Ok(())
+     }
+ 
+     pub(crate) fn finish_root_clear(&mut self) {
+@@ -206,7 +211,7 @@ impl RendererContext<'_> {
+ }
+ 
+ impl Backend for RendererContext<'_> {
+-    type Error = core::convert::Infallible;
++    type Error = RenderError;
+ 
+     fn opaque_draw_pass(
+         &mut self,
+@@ -219,9 +224,7 @@ impl Backend for RendererContext<'_> {
+             external_texture_runs,
+             DrawPassTarget::Root(RootTarget::UserSurface),
+             None,
+-        );
+-
+-        Ok(())
++        )
+     }
+ 
+     fn draw_pass(
+@@ -236,9 +239,7 @@ impl Backend for RendererContext<'_> {
+             external_texture_runs,
+             bindings.target,
+             bindings.child,
+-        );
+-
+-        Ok(())
++        )
+     }
+ 
+     fn blend_pass(
+@@ -247,9 +248,7 @@ impl Backend for RendererContext<'_> {
+         blend_strips: &[BlendStrip],
+         bindings: BlendPassBindings,
+     ) -> Result<(), Self::Error> {
+-        self.blend_pass_inner(blends, blend_strips, bindings);
+-
+-        Ok(())
++        self.blend_pass_inner(blends, blend_strips, bindings)
+     }
+ 
+     fn filter_pass(
+@@ -257,9 +256,7 @@ impl Backend for RendererContext<'_> {
+         plan: &FilterPassPlan,
+         bindings: FilterPassBindings,
+     ) -> Result<(), Self::Error> {
+-        self.filter_pass_inner(plan, bindings);
+-
+-        Ok(())
++        self.filter_pass_inner(plan, bindings)
+     }
+ 
+     fn clear_pass(&mut self, target: LayerTextureId, rects: &[RectU16]) -> Result<(), Self::Error> {
+@@ -269,8 +266,6 @@ impl Backend for RendererContext<'_> {
+                 color: AlphaColor::TRANSPARENT,
+                 rects,
+             },
+-        );
+-
+-        Ok(())
++        )
+     }
+ }
+diff --git a/src/render/wgpu/passes/strip.rs b/src/render/wgpu/passes/strip.rs
+index 188f2aa..f8de412 100644
+--- a/src/render/wgpu/passes/strip.rs
++++ b/src/render/wgpu/passes/strip.rs
+@@ -10,7 +10,7 @@ use crate::render::wgpu::passes::{Programs, RendererContext};
+ use crate::render::wgpu::resources::GpuResources;
+ use crate::util::RangedSlice;
+ use crate::{
+-    GpuStrip,
++    GpuStrip, RenderError,
+     paint::{ExternalSampler, TextureSourceId},
+     target::{DrawPassTarget, LayerTextureId, RootTarget},
+ };
+@@ -359,12 +359,12 @@ impl GpuResources {
+         encoder: &mut CommandEncoder,
+         opaque_strips: &[GpuStrip],
+         alpha_strips: RangedSlice<'_, GpuStrip>,
+-    ) -> Range<u64> {
++    ) -> Result<Range<u64>, RenderError> {
+         let opaque_len = size_of_val(opaque_strips) as u64;
+         let alpha_len = (alpha_strips.len() * size_of::<GpuStrip>()) as u64;
+         let total_len = opaque_len + alpha_len;
+         if total_len == 0 {
+-            return 0..0;
++            return Ok(0..0);
+         }
+ 
+         let arena = &mut self.strips_arena;
+@@ -372,7 +372,7 @@ impl GpuResources {
+         let size = NonZeroU64::new(total_len).expect("total length is non-zero");
+         let mut view = self
+             .staging_belt
+-            .write_buffer(encoder, &arena.buffer, offset, size);
++            .write_buffer(encoder, &arena.buffer, offset, size)?;
+         if opaque_len > 0 {
+             view.slice(..opaque_len as usize)
+                 .copy_from_slice(bytemuck::cast_slice(opaque_strips));
+@@ -384,7 +384,7 @@ impl GpuResources {
+             pos += bytes.len();
+         }
+ 
+-        offset..offset + total_len
++        Ok(offset..offset + total_len)
+     }
+ }
+ 
+@@ -440,12 +440,12 @@ impl RendererContext<'_> {
+         external_texture_runs: &[ExternalTextureRun],
+         target: DrawPassTarget,
+         child_layer_texture: Option<LayerTextureId>,
+-    ) {
++    ) -> Result<(), RenderError> {
+         let opaque_count = opaque_strips.len();
+         let alpha_count = alpha_strips.len();
+ 
+         if opaque_count == 0 && alpha_count == 0 {
+-            return;
++            return Ok(());
+         }
+         // Create bind groups for all external textures used by this pass.
+         for run in external_texture_runs {
+@@ -454,7 +454,7 @@ impl RendererContext<'_> {
+ 
+         let strips_range =
+             self.resources
+-                .upload_strip_pair(self.encoder, opaque_strips, alpha_strips);
++                .upload_strip_pair(self.encoder, opaque_strips, alpha_strips)?;
+         let opaque_count = opaque_count as u32;
+         let alpha_count = alpha_count as u32;
+ 
+@@ -604,5 +604,6 @@ impl RendererContext<'_> {
+ 
+             draw_strip_runs(&mut render_pass, opaque_count, alpha_count);
+         }
++        Ok(())
+     }
+ }
 diff --git a/src/render/wgpu/probe.rs b/src/render/wgpu/probe.rs
 index 1eb4d0a..a32d971 100644
 --- a/src/render/wgpu/probe.rs
@@ -325,10 +903,223 @@ index 1eb4d0a..a32d971 100644
              wgpu::util::TextureDataOrder::LayerMajor,
              probe_image.data_as_u8_slice(),
 diff --git a/src/render/wgpu/resources.rs b/src/render/wgpu/resources.rs
-index 3f4889f..dd88ab5 100644
+index 3f4889f..fe2c066 100644
 --- a/src/render/wgpu/resources.rs
 +++ b/src/render/wgpu/resources.rs
-@@ -461,6 +461,7 @@ impl GpuResources {
+@@ -22,7 +22,7 @@ use crate::{
+     target::{BlendPassBindings, FilterPassBindings, LayerTextureId},
+ };
+ use crate::{RenderError, ResourceTexture};
+-use alloc::vec::Vec;
++use alloc::{string::ToString, vec::Vec};
+ use core::{borrow::Borrow, fmt::Debug, num::NonZeroU64};
+ use hashbrown::HashMap;
+ use vello_common::image_cache::ImageCache;
+@@ -30,8 +30,8 @@ use vello_common::multi_atlas::AtlasConfig;
+ use vello_common::{geometry::SizeU16, tile::Tile};
+ use wgpu::{
+     BindGroup, BindGroupLayout, Buffer, BufferDescriptor, BufferViewMut, COPY_BUFFER_ALIGNMENT,
+-    CommandEncoder, Device, Extent3d, Sampler, Texture, TextureView, TextureViewDescriptor,
+-    util::{DeviceExt, StagingBelt},
++    CommandEncoder, Device, Extent3d, Queue, Sampler, Texture, TextureView, TextureViewDescriptor,
++    util::{BufferInitDescriptor, StagingBelt},
+ };
+ 
+ #[derive(Debug)]
+@@ -46,6 +46,7 @@ pub(crate) struct UploadStagingBelt {
+     pub(crate) belt: StagingBelt,
+     capacity: u64,
+     frame_allocated: u64,
++    failure: Option<RenderError>,
+ }
+ 
+ impl UploadStagingBelt {
+@@ -54,16 +55,29 @@ impl UploadStagingBelt {
+             belt: StagingBelt::new(device.clone(), COPY_BUFFER_ALIGNMENT),
+             capacity: COPY_BUFFER_ALIGNMENT,
+             frame_allocated: 0,
++            failure: None,
+         }
+     }
+ 
+-    fn prepare(&mut self, device: &Device) {
++    pub(crate) fn check(&self) -> Result<(), RenderError> {
++        self.failure.clone().map_or(Ok(()), Err)
++    }
++
++    pub(crate) fn record_failure(&mut self, failure: &RenderError) {
++        if matches!(failure, RenderError::StagingMap(_)) && self.failure.is_none() {
++            self.failure = Some(failure.clone());
++        }
++    }
++
++    fn prepare(&mut self, device: &Device) -> Result<(), RenderError> {
++        self.check()?;
+         let max_buffer_size = device.limits().max_buffer_size;
+         if self.frame_allocated > self.capacity && self.capacity < max_buffer_size {
+             self.capacity = (self.frame_allocated * 2).min(max_buffer_size);
+             self.belt = StagingBelt::new(device.clone(), self.capacity);
+         }
+         self.frame_allocated = 0;
++        Ok(())
+     }
+ 
+     pub(crate) fn write_buffer(
+@@ -72,9 +86,20 @@ impl UploadStagingBelt {
+         target: &Buffer,
+         offset: u64,
+         size: NonZeroU64,
+-    ) -> BufferViewMut {
++    ) -> Result<BufferViewMut, RenderError> {
++        self.check()?;
+         self.frame_allocated += size.get();
+-        self.belt.write_buffer(encoder, target, offset, size)
++        let slice = self.belt.allocate(
++            size,
++            const { NonZeroU64::new(COPY_BUFFER_ALIGNMENT).unwrap() },
++        );
++        let view = slice.get_mapped_range_mut().map_err(|cause| {
++            let error = RenderError::StagingMap(cause.to_string());
++            self.failure = Some(error.clone());
++            error
++        })?;
++        encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, offset, size.get());
++        Ok(view)
+     }
+ 
+     pub(crate) fn upload_texture(
+@@ -83,8 +108,8 @@ impl UploadStagingBelt {
+         texture: &Texture,
+         data: &[u8],
+         bytes_per_texel: u32,
+-    ) {
+-        self.upload_texture_chunks(encoder, texture, data.len(), bytes_per_texel, [data]);
++    ) -> Result<(), RenderError> {
++        self.upload_texture_chunks(encoder, texture, data.len(), bytes_per_texel, [data])
+     }
+ 
+     pub(crate) fn upload_texture_chunks<'a>(
+@@ -94,9 +119,10 @@ impl UploadStagingBelt {
+         data_len: usize,
+         bytes_per_texel: u32,
+         chunks: impl IntoIterator<Item = &'a [u8]>,
+-    ) {
++    ) -> Result<(), RenderError> {
++        self.check()?;
+         if data_len == 0 {
+-            return;
++            return Ok(());
+         }
+ 
+         let bytes_per_row = texture.width() * bytes_per_texel;
+@@ -107,9 +133,11 @@ impl UploadStagingBelt {
+             .belt
+             .allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
+         {
+-            let mut view = slice
+-                .get_mapped_range_mut()
+-                .expect("staging buffer must be mapped");
++            let mut view = slice.get_mapped_range_mut().map_err(|cause| {
++                let error = RenderError::StagingMap(cause.to_string());
++                self.failure = Some(error.clone());
++                error
++            })?;
+ 
+             let mut offset = 0;
+             for chunk in chunks {
+@@ -139,9 +167,33 @@ impl UploadStagingBelt {
+                 depth_or_array_layers: 1,
+             },
+         );
++        Ok(())
+     }
+ }
+ 
++/// Initialize a transient buffer without panicking on a failed mapping.
++pub(crate) fn create_initialized_buffer(
++    device: &Device,
++    descriptor: &BufferInitDescriptor<'_>,
++) -> Result<Buffer, RenderError> {
++    let size = descriptor.contents.len() as u64;
++    let buffer = device.create_buffer(&BufferDescriptor {
++        label: descriptor.label,
++        size: size.next_multiple_of(COPY_BUFFER_ALIGNMENT),
++        usage: descriptor.usage,
++        mapped_at_creation: size != 0,
++    });
++    if size != 0 {
++        buffer
++            .get_mapped_range_mut(..)
++            .map_err(|cause| RenderError::StagingMap(cause.to_string()))?
++            .slice(..descriptor.contents.len())
++            .copy_from_slice(descriptor.contents);
++        buffer.unmap();
++    }
++    Ok(buffer)
++}
++
+ pub(crate) fn create_arena_buffer(device: &Device, size: u64) -> Buffer {
+     device.create_buffer(&BufferDescriptor {
+         label: Some("Strips Arena"),
+@@ -207,13 +259,13 @@ impl<T: Borrow<Texture>> DataTexture<T> {
+         staging_belt: &mut UploadStagingBelt,
+         encoder: &mut CommandEncoder,
+         data: &[u8],
+-    ) {
++    ) -> Result<(), RenderError> {
+         staging_belt.upload_texture(
+             encoder,
+             self.texture().borrow(),
+             data,
+             self.format().bytes_per_texel(),
+-        );
++        )
+     }
+ 
+     /// `texels` must match the total size of `chunks`.
+@@ -223,7 +275,7 @@ impl<T: Borrow<Texture>> DataTexture<T> {
+         encoder: &mut CommandEncoder,
+         texels: u32,
+         chunks: impl IntoIterator<Item = &'a [u8]>,
+-    ) {
++    ) -> Result<(), RenderError> {
+         let bytes_per_texel = self.format().bytes_per_texel();
+         staging_belt.upload_texture_chunks(
+             encoder,
+@@ -231,7 +283,7 @@ impl<T: Borrow<Texture>> DataTexture<T> {
+             texels as usize * bytes_per_texel as usize,
+             bytes_per_texel,
+             chunks,
+-        );
++        )
+     }
+ }
+ 
+@@ -297,6 +349,7 @@ pub(crate) struct GpuResources {
+ impl GpuResources {
+     pub(crate) fn new(
+         device: &Device,
++        queue: &Queue,
+         programs: &Programs,
+         image_cache: &ImageCache,
+         render_size: RenderSize,
+@@ -322,6 +375,7 @@ impl GpuResources {
+         );
+         let layer_config_buffer = Self::create_config_buffer(
+             device,
++            queue,
+             u32::from(texture_size.width()),
+             u32::from(texture_size.height()),
+             resource_texture_dimension_2d,
+@@ -336,6 +390,7 @@ impl GpuResources {
+         );
+         let view_config_buffer = Self::create_config_buffer(
+             device,
++            queue,
+             u32::from(render_size.width),
+             u32::from(render_size.height),
+             resource_texture_dimension_2d,
+@@ -461,6 +516,7 @@ impl GpuResources {
              format: wgpu::TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
              view_formats: &[],
@@ -336,7 +1127,65 @@ index 3f4889f..dd88ab5 100644
          });
  
          texture.create_view(&TextureViewDescriptor::default())
-@@ -654,6 +655,7 @@ impl GpuResources {
+@@ -469,6 +525,7 @@ impl GpuResources {
+     pub(crate) fn prepare_intermediate_textures(
+         &mut self,
+         device: &Device,
++        queue: &Queue,
+         programs: &Programs,
+         schedule: &Schedule,
+     ) {
+@@ -483,6 +540,7 @@ impl GpuResources {
+         if size_changed {
+             self.layer_config_buffer = Self::create_config_buffer(
+                 device,
++                queue,
+                 u32::from(texture_size.width()),
+                 u32::from(texture_size.height()),
+                 self.resource_texture_dimension_2d,
+@@ -557,24 +615,29 @@ impl GpuResources {
+ 
+     pub(crate) fn create_config_buffer(
+         device: &Device,
++        queue: &Queue,
+         width: u32,
+         height: u32,
+         alpha_texture_width: u32,
+     ) -> Buffer {
+-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++        let config = Config {
++            width,
++            height,
++            strip_height: Tile::HEIGHT.into(),
++            alphas_tex_width_bits: alpha_texture_width.trailing_zeros(),
++            encoded_paints_tex_width_bits: alpha_texture_width.trailing_zeros(),
++            strip_offset_x: 0,
++            strip_offset_y: 0,
++            negate_ndc: 0,
++        };
++        let buffer = device.create_buffer(&BufferDescriptor {
+             label: Some("Config Buffer"),
+-            contents: bytemuck::bytes_of(&Config {
+-                width,
+-                height,
+-                strip_height: Tile::HEIGHT.into(),
+-                alphas_tex_width_bits: alpha_texture_width.trailing_zeros(),
+-                encoded_paints_tex_width_bits: alpha_texture_width.trailing_zeros(),
+-                strip_offset_x: 0,
+-                strip_offset_y: 0,
+-                negate_ndc: 0,
+-            }),
++            size: size_of::<Config>() as u64,
+             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+-        })
++            mapped_at_creation: false,
++        });
++        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&config));
++        buffer
+     }
+ 
+     fn new_data_texture(
+@@ -654,6 +717,7 @@ impl GpuResources {
              format: format.into(),
              usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
              view_formats: &[],
@@ -344,7 +1193,7 @@ index 3f4889f..dd88ab5 100644
          })
      }
  
-@@ -674,6 +676,7 @@ impl GpuResources {
+@@ -674,6 +738,7 @@ impl GpuResources {
                  | wgpu::TextureUsages::COPY_SRC
                  | wgpu::TextureUsages::RENDER_ATTACHMENT,
              view_formats: &[],
@@ -352,7 +1201,7 @@ index 3f4889f..dd88ab5 100644
          })
      }
  
-@@ -693,6 +696,7 @@ impl GpuResources {
+@@ -693,6 +758,7 @@ impl GpuResources {
              format: wgpu::TextureFormat::Rgba8Unorm,
              usage: wgpu::TextureUsages::TEXTURE_BINDING,
              view_formats: &[],
@@ -360,6 +1209,117 @@ index 3f4889f..dd88ab5 100644
          });
          texture.create_view(&TextureViewDescriptor::default())
      }
+@@ -735,7 +801,7 @@ impl GpuResources {
+         filter_context: &FilterContext,
+     ) -> Result<(), RenderError> {
+         let resource_texture_dimension_2d = self.resource_texture_dimension_2d;
+-        self.staging_belt.prepare(device);
++        self.staging_belt.prepare(device)?;
+         self.maybe_resize_alphas_tex(device, alphas.len())?;
+         self.maybe_resize_encoded_paints_tex(device, programs, paint_idxs)?;
+         self.maybe_resize_filter_tex(device, programs, filter_context)?;
+@@ -747,14 +813,14 @@ impl GpuResources {
+             resource_texture_dimension_2d,
+             new_render_size,
+             scene_offset,
+-        );
++        )?;
+ 
+-        self.upload_alpha_texture(encoder, alphas);
+-        self.upload_encoded_paints_texture(encoder, encoded_paints, paint_idxs);
+-        self.upload_filter_texture(encoder, filter_context);
++        self.upload_alpha_texture(encoder, alphas)?;
++        self.upload_encoded_paints_texture(encoder, encoded_paints, paint_idxs)?;
++        self.upload_filter_texture(encoder, filter_context)?;
+ 
+         if gradient_cache.has_changed() {
+-            self.upload_gradient_texture(encoder, gradient_cache);
++            self.upload_gradient_texture(encoder, gradient_cache)?;
+             gradient_cache.mark_synced();
+         }
+ 
+@@ -839,7 +905,7 @@ impl GpuResources {
+         resource_texture_dimension_2d: u32,
+         new_render_size: &RenderSize,
+         scene_offset: (i32, i32),
+-    ) {
++    ) -> Result<(), RenderError> {
+         if self.render_size != *new_render_size || self.scene_offset != scene_offset {
+             let config = Config {
+                 width: u32::from(new_render_size.width),
+@@ -856,12 +922,13 @@ impl GpuResources {
+                 &self.view_config_buffer,
+                 0,
+                 SIZE_OF_CONFIG,
+-            );
++            )?;
+             buffer.copy_from_slice(bytemuck::bytes_of(&config));
+ 
+             self.render_size = *new_render_size;
+             self.scene_offset = scene_offset;
+         }
++        Ok(())
+     }
+ 
+     /// Create any newly allocated atlas textures.
+@@ -880,13 +947,17 @@ impl GpuResources {
+     }
+ 
+     /// Upload alpha data to the texture.
+-    fn upload_alpha_texture(&mut self, encoder: &mut CommandEncoder, alphas: &[u8]) {
++    fn upload_alpha_texture(
++        &mut self,
++        encoder: &mut CommandEncoder,
++        alphas: &[u8],
++    ) -> Result<(), RenderError> {
+         if alphas.is_empty() {
+-            return;
++            return Ok(());
+         }
+ 
+         self.alphas_texture
+-            .upload(&mut self.staging_belt, encoder, alphas);
++            .upload(&mut self.staging_belt, encoder, alphas)
+     }
+ 
+     /// Upload encoded paints to the texture.
+@@ -895,9 +966,9 @@ impl GpuResources {
+         encoder: &mut CommandEncoder,
+         encoded_paints: &[GpuEncodedPaint],
+         paint_idxs: &[u32],
+-    ) {
++    ) -> Result<(), RenderError> {
+         if encoded_paints.is_empty() {
+-            return;
++            return Ok(());
+         }
+ 
+         self.encoded_paints_texture.upload_chunks(
+@@ -905,7 +976,7 @@ impl GpuResources {
+             encoder,
+             *paint_idxs.last().unwrap(),
+             encoded_paints.iter().map(GpuEncodedPaint::as_bytes),
+-        );
++        )
+     }
+ 
+     /// Upload gradient data to the texture.
+@@ -913,12 +984,12 @@ impl GpuResources {
+         &mut self,
+         encoder: &mut CommandEncoder,
+         gradient_cache: &mut GradientRampCache,
+-    ) {
++    ) -> Result<(), RenderError> {
+         if gradient_cache.is_empty() {
+-            return;
++            return Ok(());
+         }
+ 
+         self.gradient_texture
+-            .upload(&mut self.staging_belt, encoder, gradient_cache.luts());
++            .upload(&mut self.staging_belt, encoder, gradient_cache.luts())
+     }
+ }
 diff --git a/src/resources.rs b/src/resources.rs
 index 09269de..b895d69 100644
 --- a/src/resources.rs
