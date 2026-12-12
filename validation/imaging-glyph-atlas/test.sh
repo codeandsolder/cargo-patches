@@ -9,4 +9,6 @@ cargo metadata --locked --format-version 1 --filter-platform "$host" | jq -e '
   all(. as $name | [$packages[] | select(.name == $name)] | length == 1 and .[0].source == null)) and
   ([$packages[] | select(.name == "wgpu")] | length == 1 and (.[0].version | startswith("31.")))
 ' >/dev/null
-cargo test --locked --test glyph_atlas
+mkdir -p tests
+cp -- "$(dirname -- "$0")/device_loss.rs" tests/device_loss.rs
+cargo test --locked --test glyph_atlas --test device_loss
