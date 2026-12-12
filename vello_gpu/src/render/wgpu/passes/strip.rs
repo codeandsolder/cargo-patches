@@ -10,7 +10,7 @@ use crate::render::wgpu::passes::{Programs, RendererContext};
 use crate::render::wgpu::resources::GpuResources;
 use crate::util::RangedSlice;
 use crate::{
-    GpuStrip,
+    GpuStrip, RenderError,
     paint::{ExternalSampler, TextureSourceId},
     target::{DrawPassTarget, LayerTextureId, RootTarget},
 };
@@ -359,12 +359,12 @@ impl GpuResources {
         encoder: &mut CommandEncoder,
         opaque_strips: &[GpuStrip],
         alpha_strips: RangedSlice<'_, GpuStrip>,
-    ) -> Range<u64> {
+    ) -> Result<Range<u64>, RenderError> {
         let opaque_len = size_of_val(opaque_strips) as u64;
         let alpha_len = (alpha_strips.len() * size_of::<GpuStrip>()) as u64;
         let total_len = opaque_len + alpha_len;
         if total_len == 0 {
-            return 0..0;
+            return Ok(0..0);
         }
 
         let arena = &mut self.strips_arena;
@@ -372,7 +372,7 @@ impl GpuResources {
         let size = NonZeroU64::new(total_len).expect("total length is non-zero");
         let mut view = self
             .staging_belt
-            .write_buffer(encoder, &arena.buffer, offset, size);
+            .write_buffer(encoder, &arena.buffer, offset, size)?;
         if opaque_len > 0 {
             view.slice(..opaque_len as usize)
                 .copy_from_slice(bytemuck::cast_slice(opaque_strips));
@@ -384,7 +384,7 @@ impl GpuResources {
             pos += bytes.len();
         }
 
-        offset..offset + total_len
+        Ok(offset..offset + total_len)
     }
 }
 
@@ -440,12 +440,12 @@ impl RendererContext<'_> {
         external_texture_runs: &[ExternalTextureRun],
         target: DrawPassTarget,
         child_layer_texture: Option<LayerTextureId>,
-    ) {
+    ) -> Result<(), RenderError> {
         let opaque_count = opaque_strips.len();
         let alpha_count = alpha_strips.len();
 
         if opaque_count == 0 && alpha_count == 0 {
-            return;
+            return Ok(());
         }
         // Create bind groups for all external textures used by this pass.
         for run in external_texture_runs {
@@ -454,7 +454,7 @@ impl RendererContext<'_> {
 
         let strips_range =
             self.resources
-                .upload_strip_pair(self.encoder, opaque_strips, alpha_strips);
+                .upload_strip_pair(self.encoder, opaque_strips, alpha_strips)?;
         let opaque_count = opaque_count as u32;
         let alpha_count = alpha_count as u32;
 
@@ -604,5 +604,6 @@ impl RendererContext<'_> {
 
             draw_strip_runs(&mut render_pass, opaque_count, alpha_count);
         }
+        Ok(())
     }
 }

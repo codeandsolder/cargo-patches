@@ -20,7 +20,7 @@ use crate::render::wgpu::passes::strip::StripPipelines;
 use crate::render::wgpu::resources::GpuResources;
 use crate::util::RangedSlice;
 use crate::{
-    ClearSettings, GpuStrip, TargetInit,
+    ClearSettings, GpuStrip, RenderError, TargetInit,
     blend::BlendStrip,
     filter::FilterPassPlan,
     render::common::ScratchBuffers,
@@ -174,18 +174,23 @@ pub(crate) struct RendererContext<'a> {
 }
 
 impl RendererContext<'_> {
-    pub(crate) fn init_root_clear(&mut self, target_init: TargetInit<'_>, root_target: RootTarget) {
+    pub(crate) fn init_root_clear(
+        &mut self,
+        target_init: TargetInit<'_>,
+        root_target: RootTarget,
+    ) -> Result<(), RenderError> {
         self.root_load_op = match target_init {
             TargetInit::SrcOver => wgpu::LoadOp::Load,
             TargetInit::Clear(ClearSettings::Viewport { color }) => {
                 wgpu::LoadOp::Clear(clear_color(color))
             }
             TargetInit::Clear(clear @ ClearSettings::Rects { .. }) => {
-                self.clear_pass_inner(DrawPassTarget::Root(root_target), clear);
+                self.clear_pass_inner(DrawPassTarget::Root(root_target), clear)?;
 
                 wgpu::LoadOp::Load
             }
         };
+        Ok(())
     }
 
     pub(crate) fn finish_root_clear(&mut self) {
@@ -206,7 +211,7 @@ impl RendererContext<'_> {
 }
 
 impl Backend for RendererContext<'_> {
-    type Error = core::convert::Infallible;
+    type Error = RenderError;
 
     fn opaque_draw_pass(
         &mut self,
@@ -219,9 +224,7 @@ impl Backend for RendererContext<'_> {
             external_texture_runs,
             DrawPassTarget::Root(RootTarget::UserSurface),
             None,
-        );
-
-        Ok(())
+        )
     }
 
     fn draw_pass(
@@ -236,9 +239,7 @@ impl Backend for RendererContext<'_> {
             external_texture_runs,
             bindings.target,
             bindings.child,
-        );
-
-        Ok(())
+        )
     }
 
     fn blend_pass(
@@ -247,9 +248,7 @@ impl Backend for RendererContext<'_> {
         blend_strips: &[BlendStrip],
         bindings: BlendPassBindings,
     ) -> Result<(), Self::Error> {
-        self.blend_pass_inner(blends, blend_strips, bindings);
-
-        Ok(())
+        self.blend_pass_inner(blends, blend_strips, bindings)
     }
 
     fn filter_pass(
@@ -257,9 +256,7 @@ impl Backend for RendererContext<'_> {
         plan: &FilterPassPlan,
         bindings: FilterPassBindings,
     ) -> Result<(), Self::Error> {
-        self.filter_pass_inner(plan, bindings);
-
-        Ok(())
+        self.filter_pass_inner(plan, bindings)
     }
 
     fn clear_pass(&mut self, target: LayerTextureId, rects: &[RectU16]) -> Result<(), Self::Error> {
@@ -269,8 +266,6 @@ impl Backend for RendererContext<'_> {
                 color: AlphaColor::TRANSPARENT,
                 rects,
             },
-        );
-
-        Ok(())
+        )
     }
 }

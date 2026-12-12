@@ -3,9 +3,11 @@
 
 //! The blend pass.
 
+use crate::RenderError;
 use crate::render::wgpu::passes::copy::encode_copy_pass;
 use crate::render::wgpu::passes::create_texture_op_pipeline;
 use crate::render::wgpu::passes::{Programs, RendererContext};
+use crate::render::wgpu::resources::create_initialized_buffer;
 use crate::util::RangedSlice;
 use crate::{
     blend::{BlendStrip, GpuBlendInstance},
@@ -14,7 +16,7 @@ use crate::{
 };
 use wgpu::{
     BindGroup, BindGroupLayout, Device, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline, TextureView, TextureViewDescriptor, util::DeviceExt,
+    RenderPipeline, TextureView, TextureViewDescriptor,
 };
 
 /// Bind group layout and pipeline of the blend pass.
@@ -138,7 +140,7 @@ impl RendererContext<'_> {
         blends: RangedSlice<'_, BlendOp>,
         blend_strips: &[BlendStrip],
         bindings: BlendPassBindings,
-    ) {
+    ) -> Result<(), RenderError> {
         let texture_size = self.texture_size();
         if !self
             .resources
@@ -184,13 +186,14 @@ impl RendererContext<'_> {
         }
 
         let instance_count = u32::try_from(self.scratch_buffers.blend_instances.len()).unwrap();
-        let instance_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let instance_buffer = create_initialized_buffer(
+            self.device,
+            &wgpu::util::BufferInitDescriptor {
                 label: Some("Blend Instances Buffer"),
                 contents: bytemuck::cast_slice(&self.scratch_buffers.blend_instances),
                 usage: wgpu::BufferUsages::VERTEX,
-            });
+            },
+        )?;
 
         {
             let mut render_pass = self.encoder.begin_render_pass(&RenderPassDescriptor {
@@ -231,6 +234,6 @@ impl RendererContext<'_> {
             &self.resources.scratch_copy_bind_group,
             self.resources.layer_view(bindings.target()),
             "Copy Blend Scratch To Layer",
-        );
+        )
     }
 }

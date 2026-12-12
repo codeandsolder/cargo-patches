@@ -7,6 +7,7 @@ use crate::RenderError;
 use crate::render::wgpu::passes::copy::encode_copy_pass;
 use crate::render::wgpu::passes::{Programs, RendererContext};
 use crate::render::wgpu::resources::GpuResources;
+use crate::render::wgpu::resources::create_initialized_buffer;
 use crate::{
     filter::{FilterContext, FilterInstanceData, FilterPassPlan},
     target::{FilterPassBindings, LayerTextureId, TextureParity},
@@ -15,7 +16,7 @@ use core::fmt::Debug;
 use wgpu::{
     BindGroup, BindGroupLayout, ColorTargetState, ColorWrites, CommandEncoder, Device,
     PipelineCompilationOptions, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
-    Sampler, TextureView, util::DeviceExt,
+    Sampler, TextureView,
 };
 
 /// Bind group layouts, sampler and pipeline of the filter pass.
@@ -185,12 +186,12 @@ impl GpuResources {
         &mut self,
         encoder: &mut CommandEncoder,
         filter_context: &FilterContext,
-    ) {
+    ) -> Result<(), RenderError> {
         if filter_context.is_empty() {
-            return;
+            return Ok(());
         }
         self.filter_data_texture
-            .upload(&mut self.staging_belt, encoder, filter_context.as_bytes());
+            .upload(&mut self.staging_belt, encoder, filter_context.as_bytes())
     }
 }
 
@@ -199,7 +200,7 @@ impl RendererContext<'_> {
         &mut self,
         plan: &FilterPassPlan,
         bindings: FilterPassBindings,
-    ) {
+    ) -> Result<(), RenderError> {
         if !self
             .resources
             .filter_pair_bind_groups
@@ -246,7 +247,7 @@ impl RendererContext<'_> {
                     &filter_pair_bind_groups.copy_source,
                     resources.scratch_view(),
                     "Filter Copy Pass",
-                );
+                )?;
             }
 
             for (step_index, instances) in phase.steps().enumerate() {
@@ -261,9 +262,10 @@ impl RendererContext<'_> {
                     &filter_pair_bind_groups.inputs[input.texture_parity.get_parity()],
                     &resources.filter_original_bind_group,
                     output,
-                );
+                )?;
             }
         }
+        Ok(())
     }
 }
 
@@ -276,14 +278,17 @@ pub(crate) fn encode_filter_pass(
     input_bind_group: &BindGroup,
     original_texture_bind_group: &BindGroup,
     output: LayerTextureId,
-) {
+) -> Result<(), RenderError> {
     let output_view = resources.layer_view(output);
     let instance_count = u32::try_from(instances.len()).unwrap();
-    let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Filter Instances Buffer"),
-        contents: bytemuck::cast_slice(instances),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
+    let instance_buffer = create_initialized_buffer(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("Filter Instances Buffer"),
+            contents: bytemuck::cast_slice(instances),
+            usage: wgpu::BufferUsages::VERTEX,
+        },
+    )?;
 
     let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("Apply Filter Pass"),
@@ -307,6 +312,7 @@ pub(crate) fn encode_filter_pass(
     render_pass.set_bind_group(2, original_texture_bind_group, &[]);
     render_pass.set_vertex_buffer(0, instance_buffer.slice(..));
     render_pass.draw(0..4, 0..instance_count);
+    Ok(())
 }
 
 pub(crate) fn create_filter_input_bind_group(

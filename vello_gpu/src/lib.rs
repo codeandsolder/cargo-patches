@@ -186,6 +186,10 @@ pub enum RenderError {
     /// An owned CPU bitmap was not uploaded before GPU rendering.
     #[error("CPU bitmap paint must be resolved to a GPU texture before rendering")]
     UnresolvedPixmap,
+    /// Staging storage became unavailable before the recorded upload completed.
+    /// The renderer must be retired; a partially recorded frame cannot be reused.
+    #[error("GPU staging map failed: {0}")]
+    StagingMap(alloc::string::String),
     /// An intermediate texture allocation failed.
     #[error(transparent)]
     IntermediateTexture(#[from] IntermediateTextureError),

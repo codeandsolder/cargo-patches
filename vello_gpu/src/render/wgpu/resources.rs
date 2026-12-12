@@ -22,7 +22,7 @@ use crate::{
     target::{BlendPassBindings, FilterPassBindings, LayerTextureId},
 };
 use crate::{RenderError, ResourceTexture};
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 use core::{borrow::Borrow, fmt::Debug, num::NonZeroU64};
 use hashbrown::HashMap;
 use vello_common::image_cache::ImageCache;
@@ -30,8 +30,8 @@ use vello_common::multi_atlas::AtlasConfig;
 use vello_common::{geometry::SizeU16, tile::Tile};
 use wgpu::{
     BindGroup, BindGroupLayout, Buffer, BufferDescriptor, BufferViewMut, COPY_BUFFER_ALIGNMENT,
-    CommandEncoder, Device, Extent3d, Sampler, Texture, TextureView, TextureViewDescriptor,
-    util::{DeviceExt, StagingBelt},
+    CommandEncoder, Device, Extent3d, Queue, Sampler, Texture, TextureView, TextureViewDescriptor,
+    util::{BufferInitDescriptor, StagingBelt},
 };
 
 #[derive(Debug)]
@@ -46,6 +46,7 @@ pub(crate) struct UploadStagingBelt {
     pub(crate) belt: StagingBelt,
     capacity: u64,
     frame_allocated: u64,
+    failure: Option<RenderError>,
 }
 
 impl UploadStagingBelt {
@@ -54,16 +55,29 @@ impl UploadStagingBelt {
             belt: StagingBelt::new(device.clone(), COPY_BUFFER_ALIGNMENT),
             capacity: COPY_BUFFER_ALIGNMENT,
             frame_allocated: 0,
+            failure: None,
         }
     }
 
-    fn prepare(&mut self, device: &Device) {
+    pub(crate) fn check(&self) -> Result<(), RenderError> {
+        self.failure.clone().map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn record_failure(&mut self, failure: &RenderError) {
+        if matches!(failure, RenderError::StagingMap(_)) && self.failure.is_none() {
+            self.failure = Some(failure.clone());
+        }
+    }
+
+    fn prepare(&mut self, device: &Device) -> Result<(), RenderError> {
+        self.check()?;
         let max_buffer_size = device.limits().max_buffer_size;
         if self.frame_allocated > self.capacity && self.capacity < max_buffer_size {
             self.capacity = (self.frame_allocated * 2).min(max_buffer_size);
             self.belt = StagingBelt::new(device.clone(), self.capacity);
         }
         self.frame_allocated = 0;
+        Ok(())
     }
 
     pub(crate) fn write_buffer(
@@ -72,9 +86,20 @@ impl UploadStagingBelt {
         target: &Buffer,
         offset: u64,
         size: NonZeroU64,
-    ) -> BufferViewMut {
+    ) -> Result<BufferViewMut, RenderError> {
+        self.check()?;
         self.frame_allocated += size.get();
-        self.belt.write_buffer(encoder, target, offset, size)
+        let slice = self.belt.allocate(
+            size,
+            const { NonZeroU64::new(COPY_BUFFER_ALIGNMENT).unwrap() },
+        );
+        let view = slice.get_mapped_range_mut().map_err(|cause| {
+            let error = RenderError::StagingMap(cause.to_string());
+            self.failure = Some(error.clone());
+            error
+        })?;
+        encoder.copy_buffer_to_buffer(slice.buffer(), slice.offset(), target, offset, size.get());
+        Ok(view)
     }
 
     pub(crate) fn upload_texture(
@@ -83,8 +108,8 @@ impl UploadStagingBelt {
         texture: &Texture,
         data: &[u8],
         bytes_per_texel: u32,
-    ) {
-        self.upload_texture_chunks(encoder, texture, data.len(), bytes_per_texel, [data]);
+    ) -> Result<(), RenderError> {
+        self.upload_texture_chunks(encoder, texture, data.len(), bytes_per_texel, [data])
     }
 
     pub(crate) fn upload_texture_chunks<'a>(
@@ -94,9 +119,10 @@ impl UploadStagingBelt {
         data_len: usize,
         bytes_per_texel: u32,
         chunks: impl IntoIterator<Item = &'a [u8]>,
-    ) {
+    ) -> Result<(), RenderError> {
+        self.check()?;
         if data_len == 0 {
-            return;
+            return Ok(());
         }
 
         let bytes_per_row = texture.width() * bytes_per_texel;
@@ -107,9 +133,11 @@ impl UploadStagingBelt {
             .belt
             .allocate(size, NonZeroU64::new(u64::from(bytes_per_texel)).unwrap());
         {
-            let mut view = slice
-                .get_mapped_range_mut()
-                .expect("staging buffer must be mapped");
+            let mut view = slice.get_mapped_range_mut().map_err(|cause| {
+                let error = RenderError::StagingMap(cause.to_string());
+                self.failure = Some(error.clone());
+                error
+            })?;
 
             let mut offset = 0;
             for chunk in chunks {
@@ -139,7 +167,31 @@ impl UploadStagingBelt {
                 depth_or_array_layers: 1,
             },
         );
+        Ok(())
     }
+}
+
+/// Initialize a transient buffer without panicking on a failed mapping.
+pub(crate) fn create_initialized_buffer(
+    device: &Device,
+    descriptor: &BufferInitDescriptor<'_>,
+) -> Result<Buffer, RenderError> {
+    let size = descriptor.contents.len() as u64;
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: descriptor.label,
+        size: size.next_multiple_of(COPY_BUFFER_ALIGNMENT),
+        usage: descriptor.usage,
+        mapped_at_creation: size != 0,
+    });
+    if size != 0 {
+        buffer
+            .get_mapped_range_mut(..)
+            .map_err(|cause| RenderError::StagingMap(cause.to_string()))?
+            .slice(..descriptor.contents.len())
+            .copy_from_slice(descriptor.contents);
+        buffer.unmap();
+    }
+    Ok(buffer)
 }
 
 pub(crate) fn create_arena_buffer(device: &Device, size: u64) -> Buffer {
@@ -207,13 +259,13 @@ impl<T: Borrow<Texture>> DataTexture<T> {
         staging_belt: &mut UploadStagingBelt,
         encoder: &mut CommandEncoder,
         data: &[u8],
-    ) {
+    ) -> Result<(), RenderError> {
         staging_belt.upload_texture(
             encoder,
             self.texture().borrow(),
             data,
             self.format().bytes_per_texel(),
-        );
+        )
     }
 
     /// `texels` must match the total size of `chunks`.
@@ -223,7 +275,7 @@ impl<T: Borrow<Texture>> DataTexture<T> {
         encoder: &mut CommandEncoder,
         texels: u32,
         chunks: impl IntoIterator<Item = &'a [u8]>,
-    ) {
+    ) -> Result<(), RenderError> {
         let bytes_per_texel = self.format().bytes_per_texel();
         staging_belt.upload_texture_chunks(
             encoder,
@@ -231,7 +283,7 @@ impl<T: Borrow<Texture>> DataTexture<T> {
             texels as usize * bytes_per_texel as usize,
             bytes_per_texel,
             chunks,
-        );
+        )
     }
 }
 
@@ -297,6 +349,7 @@ pub(crate) struct GpuResources {
 impl GpuResources {
     pub(crate) fn new(
         device: &Device,
+        queue: &Queue,
         programs: &Programs,
         image_cache: &ImageCache,
         render_size: RenderSize,
@@ -322,6 +375,7 @@ impl GpuResources {
         );
         let layer_config_buffer = Self::create_config_buffer(
             device,
+            queue,
             u32::from(texture_size.width()),
             u32::from(texture_size.height()),
             resource_texture_dimension_2d,
@@ -336,6 +390,7 @@ impl GpuResources {
         );
         let view_config_buffer = Self::create_config_buffer(
             device,
+            queue,
             u32::from(render_size.width),
             u32::from(render_size.height),
             resource_texture_dimension_2d,
@@ -470,6 +525,7 @@ impl GpuResources {
     pub(crate) fn prepare_intermediate_textures(
         &mut self,
         device: &Device,
+        queue: &Queue,
         programs: &Programs,
         schedule: &Schedule,
     ) {
@@ -484,6 +540,7 @@ impl GpuResources {
         if size_changed {
             self.layer_config_buffer = Self::create_config_buffer(
                 device,
+                queue,
                 u32::from(texture_size.width()),
                 u32::from(texture_size.height()),
                 self.resource_texture_dimension_2d,
@@ -558,24 +615,29 @@ impl GpuResources {
 
     pub(crate) fn create_config_buffer(
         device: &Device,
+        queue: &Queue,
         width: u32,
         height: u32,
         alpha_texture_width: u32,
     ) -> Buffer {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let config = Config {
+            width,
+            height,
+            strip_height: Tile::HEIGHT.into(),
+            alphas_tex_width_bits: alpha_texture_width.trailing_zeros(),
+            encoded_paints_tex_width_bits: alpha_texture_width.trailing_zeros(),
+            strip_offset_x: 0,
+            strip_offset_y: 0,
+            negate_ndc: 0,
+        };
+        let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Config Buffer"),
-            contents: bytemuck::bytes_of(&Config {
-                width,
-                height,
-                strip_height: Tile::HEIGHT.into(),
-                alphas_tex_width_bits: alpha_texture_width.trailing_zeros(),
-                encoded_paints_tex_width_bits: alpha_texture_width.trailing_zeros(),
-                strip_offset_x: 0,
-                strip_offset_y: 0,
-                negate_ndc: 0,
-            }),
+            size: size_of::<Config>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        })
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&config));
+        buffer
     }
 
     fn new_data_texture(
@@ -739,7 +801,7 @@ impl GpuResources {
         filter_context: &FilterContext,
     ) -> Result<(), RenderError> {
         let resource_texture_dimension_2d = self.resource_texture_dimension_2d;
-        self.staging_belt.prepare(device);
+        self.staging_belt.prepare(device)?;
         self.maybe_resize_alphas_tex(device, alphas.len())?;
         self.maybe_resize_encoded_paints_tex(device, programs, paint_idxs)?;
         self.maybe_resize_filter_tex(device, programs, filter_context)?;
@@ -751,14 +813,14 @@ impl GpuResources {
             resource_texture_dimension_2d,
             new_render_size,
             scene_offset,
-        );
+        )?;
 
-        self.upload_alpha_texture(encoder, alphas);
-        self.upload_encoded_paints_texture(encoder, encoded_paints, paint_idxs);
-        self.upload_filter_texture(encoder, filter_context);
+        self.upload_alpha_texture(encoder, alphas)?;
+        self.upload_encoded_paints_texture(encoder, encoded_paints, paint_idxs)?;
+        self.upload_filter_texture(encoder, filter_context)?;
 
         if gradient_cache.has_changed() {
-            self.upload_gradient_texture(encoder, gradient_cache);
+            self.upload_gradient_texture(encoder, gradient_cache)?;
             gradient_cache.mark_synced();
         }
 
@@ -843,7 +905,7 @@ impl GpuResources {
         resource_texture_dimension_2d: u32,
         new_render_size: &RenderSize,
         scene_offset: (i32, i32),
-    ) {
+    ) -> Result<(), RenderError> {
         if self.render_size != *new_render_size || self.scene_offset != scene_offset {
             let config = Config {
                 width: u32::from(new_render_size.width),
@@ -860,12 +922,13 @@ impl GpuResources {
                 &self.view_config_buffer,
                 0,
                 SIZE_OF_CONFIG,
-            );
+            )?;
             buffer.copy_from_slice(bytemuck::bytes_of(&config));
 
             self.render_size = *new_render_size;
             self.scene_offset = scene_offset;
         }
+        Ok(())
     }
 
     /// Create any newly allocated atlas textures.
@@ -884,13 +947,17 @@ impl GpuResources {
     }
 
     /// Upload alpha data to the texture.
-    fn upload_alpha_texture(&mut self, encoder: &mut CommandEncoder, alphas: &[u8]) {
+    fn upload_alpha_texture(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        alphas: &[u8],
+    ) -> Result<(), RenderError> {
         if alphas.is_empty() {
-            return;
+            return Ok(());
         }
 
         self.alphas_texture
-            .upload(&mut self.staging_belt, encoder, alphas);
+            .upload(&mut self.staging_belt, encoder, alphas)
     }
 
     /// Upload encoded paints to the texture.
@@ -899,9 +966,9 @@ impl GpuResources {
         encoder: &mut CommandEncoder,
         encoded_paints: &[GpuEncodedPaint],
         paint_idxs: &[u32],
-    ) {
+    ) -> Result<(), RenderError> {
         if encoded_paints.is_empty() {
-            return;
+            return Ok(());
         }
 
         self.encoded_paints_texture.upload_chunks(
@@ -909,7 +976,7 @@ impl GpuResources {
             encoder,
             *paint_idxs.last().unwrap(),
             encoded_paints.iter().map(GpuEncodedPaint::as_bytes),
-        );
+        )
     }
 
     /// Upload gradient data to the texture.
@@ -917,12 +984,12 @@ impl GpuResources {
         &mut self,
         encoder: &mut CommandEncoder,
         gradient_cache: &mut GradientRampCache,
-    ) {
+    ) -> Result<(), RenderError> {
         if gradient_cache.is_empty() {
-            return;
+            return Ok(());
         }
 
         self.gradient_texture
-            .upload(&mut self.staging_belt, encoder, gradient_cache.luts());
+            .upload(&mut self.staging_belt, encoder, gradient_cache.luts())
     }
 }

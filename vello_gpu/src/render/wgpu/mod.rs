@@ -221,6 +221,7 @@ impl Renderer {
         );
         let gpu_resources = GpuResources::new(
             device,
+            queue,
             &programs,
             &resources.image_cache,
             RenderSize {
@@ -274,11 +275,18 @@ impl Renderer {
     /// Unlike [`Scene::reset`](crate::Scene::reset), this is not meant to be called every
     /// frame. Scenes recorded before this call, including ones not yet rendered, must be recorded
     /// again; rendering them afterwards may draw the wrong glyphs.
+    ///
+    /// A renderer that has failed to map GPU staging storage cannot be reset
+    /// into a usable state. Retire it and create a new device incarnation.
     pub fn reset_and_shrink(&mut self, resources: &mut Resources) {
+        if self.resources.staging_belt.check().is_err() {
+            return;
+        }
         resources.clear();
         self.scene_preparer.reset_and_shrink();
         self.resources = GpuResources::new(
             &self.device,
+            &self.queue,
             &self.programs,
             &resources.image_cache,
             self.resources.render_size,
@@ -312,6 +320,7 @@ impl Renderer {
         texture_bindings: &TextureBindings,
         options: RenderOptions<'_>,
     ) -> Result<(), RenderError> {
+        self.resources.staging_belt.check()?;
         #[cfg(feature = "text")]
         self.flush_glyph_atlas(resources, texture_bindings)?;
 
@@ -328,6 +337,9 @@ impl Renderer {
             options.offset,
         );
 
+        // Mapping failure may leave partial frame/cache state. Retire this
+        // renderer, and do not issue further GPU work on the failed path.
+        self.resources.staging_belt.check()?;
         #[cfg(feature = "text")]
         resources.after_render(self, |renderer, rect| {
             clear_atlas_region(renderer, rect);
@@ -343,6 +355,7 @@ impl Renderer {
         resources: &mut Resources,
         texture_bindings: &TextureBindings,
     ) -> Result<(), RenderError> {
+        self.resources.staging_belt.check()?;
         resources.before_render(
             self,
             |renderer, glyph_renderer, atlas_count, atlas_config, atlas_id| {
@@ -381,6 +394,10 @@ impl Renderer {
         style: OutlineGlyphStyle<'_>,
         glyph_ids: &[u32],
     ) -> Result<PreparedOutlineGlyphs, PrepareOutlineGlyphsError> {
+        self.resources
+            .staging_belt
+            .check()
+            .map_err(PrepareOutlineGlyphsError::Render)?;
         if !style.font_size.is_finite()
             || style.font_size <= 0.0
             || style
@@ -480,6 +497,7 @@ impl Renderer {
         atlas_id: AtlasId,
         texture_bindings: &TextureBindings,
     ) -> Result<(), RenderError> {
+        self.resources.staging_belt.check()?;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -515,12 +533,13 @@ impl Renderer {
             (0, 0),
         );
         self.scene_preparer.dummy_image_cache = Some(dummy_image_cache);
+        result?;
 
         // Submit immediately so the atlas content is committed before subsequent
         // render() calls overwrite the shared alpha/config/paint resources.
         self.queue.submit(Some(encoder.finish()));
 
-        result
+        Ok(())
     }
 
     fn current_allocations(&self) -> IntermediateTextureAllocations {
@@ -562,8 +581,12 @@ impl Renderer {
             current_allocations,
             |id, image, region| texture_bindings.encode_paint(id, image, region, view.texture()),
         )?;
-        self.resources
-            .prepare_intermediate_textures(&self.device, &self.programs, &schedule);
+        self.resources.prepare_intermediate_textures(
+            &self.device,
+            &self.queue,
+            &self.programs,
+            &schedule,
+        );
         // TODO: For the time being, we upload the entire alpha buffer as one big chunk. As a future
         // refinement, we could have a bounded alpha buffer, and break draws when the alpha
         // buffer fills.
@@ -600,15 +623,20 @@ impl Renderer {
             root_load_op: wgpu::LoadOp::Load,
         };
 
-        ctx.init_root_clear(target_init, root_output_target);
-
-        crate::schedule::execute(
-            &mut ctx,
-            &mut self.scene_preparer.schedule_storage,
-            schedule,
-            root_output_target,
-        )
-        .unwrap_or_else(|error| match error {});
+        let result = ctx
+            .init_root_clear(target_init, root_output_target)
+            .and_then(|()| {
+                crate::schedule::execute(
+                    &mut ctx,
+                    &mut self.scene_preparer.schedule_storage,
+                    schedule,
+                    root_output_target,
+                )
+            });
+        if let Err(cause) = result {
+            self.resources.staging_belt.record_failure(&cause);
+            return Err(cause);
+        }
 
         ctx.finish_root_clear();
 

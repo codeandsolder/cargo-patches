@@ -3,14 +3,16 @@
 
 //! The clear pass.
 
+use crate::RenderError;
 use crate::render::wgpu::RenderTargetConfig;
 use crate::render::wgpu::passes::RendererContext;
+use crate::render::wgpu::resources::create_initialized_buffer;
 use crate::{ClearSettings, render::common::GpuClearInstance, target::DrawPassTarget};
 use vello_common::color::{AlphaColor, Srgb};
 use vello_common::geometry::RectU16;
 use wgpu::{
     ColorTargetState, ColorWrites, CommandEncoder, Device, PipelineCompilationOptions,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, TextureView, util::DeviceExt,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, TextureView,
 };
 
 /// Pipelines for clearing rectangles of layer textures and the root target.
@@ -116,7 +118,11 @@ impl RendererContext<'_> {
         });
     }
 
-    pub(crate) fn clear_pass_inner(&mut self, target: DrawPassTarget, settings: ClearSettings<'_>) {
+    pub(crate) fn clear_pass_inner(
+        &mut self,
+        target: DrawPassTarget,
+        settings: ClearSettings<'_>,
+    ) -> Result<(), RenderError> {
         let color = settings.clear_color();
 
         let view = match target {
@@ -127,7 +133,7 @@ impl RendererContext<'_> {
             ClearSettings::Viewport { .. } => {
                 Self::clear_full_target(self.encoder, view, clear_color(color));
 
-                return;
+                return Ok(());
             }
             ClearSettings::Rects { rects, .. } => rects,
         };
@@ -166,16 +172,17 @@ impl RendererContext<'_> {
         );
 
         if self.scratch_buffers.clear_instances.is_empty() {
-            return;
+            return Ok(());
         }
 
-        let clear_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let clear_buffer = create_initialized_buffer(
+            self.device,
+            &wgpu::util::BufferInitDescriptor {
                 label: Some("Clear Buffer"),
                 contents: bytemuck::cast_slice(&self.scratch_buffers.clear_instances),
                 usage: wgpu::BufferUsages::VERTEX,
-            });
+            },
+        )?;
         let mut render_pass = self.encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Clear Rects"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -198,6 +205,7 @@ impl RendererContext<'_> {
             0..4,
             0..u32::try_from(self.scratch_buffers.clear_instances.len()).unwrap(),
         );
+        Ok(())
     }
 }
 pub(crate) fn clear_color(color: AlphaColor<Srgb>) -> wgpu::Color {

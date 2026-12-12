@@ -3,12 +3,14 @@
 
 //! The copy pass.
 
+use crate::RenderError;
 use crate::copy::GpuCopyInstance;
 use crate::render::wgpu::passes::Programs;
 use crate::render::wgpu::passes::create_texture_op_pipeline;
+use crate::render::wgpu::resources::create_initialized_buffer;
 use wgpu::{
     BindGroup, BindGroupLayout, CommandEncoder, Device, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, TextureView, util::DeviceExt,
+    RenderPassDescriptor, RenderPipeline, TextureView,
 };
 
 /// Bind group layout and pipeline of the copy pass.
@@ -96,12 +98,15 @@ pub(crate) fn encode_copy_pass(
     source_bind_group: &BindGroup,
     output_view: &TextureView,
     label: &'static str,
-) {
-    let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(instances),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
+) -> Result<(), RenderError> {
+    let instance_buffer = create_initialized_buffer(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents: bytemuck::cast_slice(instances),
+            usage: wgpu::BufferUsages::VERTEX,
+        },
+    )?;
     let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(RenderPassColorAttachment {
@@ -122,4 +127,5 @@ pub(crate) fn encode_copy_pass(
     render_pass.set_bind_group(0, source_bind_group, &[]);
     render_pass.set_vertex_buffer(0, instance_buffer.slice(..));
     render_pass.draw(0..4, 0..u32::try_from(instances.len()).unwrap());
+    Ok(())
 }
