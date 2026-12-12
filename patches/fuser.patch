@@ -4,7 +4,7 @@ index 8488140..e96d67c 100644
 +++ b/Cargo.toml
 @@ -118,7 +118,7 @@ version = "0.4.6"
  version = "2.7.2"
- 
+
  [dependencies.nix]
 -version = "0.31.0"
 +version = "0.32.0"
@@ -13,7 +13,7 @@ index 8488140..e96d67c 100644
      "user",
 @@ -176,7 +176,7 @@ features = [
  version = "0.11.7"
- 
+
  [dev-dependencies.nix]
 -version = "0.31.0"
 +version = "0.32.0"
@@ -30,7 +30,7 @@ index 4037a6d..80a69ef 100644
  zerocopy = { version = "0.8", features = ["derive"] }
 -nix = { version = "0.31.0", features = ["fs", "user", "poll", "socket", "uio", "mount", "process", "ioctl"] }
 +nix = { version = "0.32.0", features = ["fs", "user", "poll", "socket", "uio", "mount", "process", "ioctl"] }
- 
+
  [dev-dependencies]
  env_logger = "0.11.7"
 @@ -46,7 +46,7 @@ clap = { version = "4.4", features = ["cargo", "derive"] }
@@ -39,6 +39,132 @@ index 4037a6d..80a69ef 100644
  tempfile = "3.10.1"
 -nix = { version = "0.31.0", features = ["poll", "fs", "ioctl"] }
 +nix = { version = "0.32.0", features = ["poll", "fs", "ioctl"] }
- 
+
  [build-dependencies]
  pkg-config = "0.3.14"
+diff --git a/src/channel.rs b/src/channel.rs
+index afffdbd..2ff572a 100644
+--- a/src/channel.rs
++++ b/src/channel.rs
+@@ -47,6 +47,48 @@ impl Channel {
+         }
+     }
+
++    /// Cancellable readers must not block after another reader consumes a
++    /// readiness event. The FUSE file description is shared by channel clones.
++    pub(crate) fn set_nonblocking(&self) -> nix::Result<()> {
++        use nix::fcntl::{FcntlArg, OFlag, fcntl};
++        let flags = OFlag::from_bits_retain(fcntl(&self.0, FcntlArg::F_GETFL)?);
++        fcntl(&self.0, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
++        Ok(())
++    }
++
++    /// Wait for either a request or a level-triggered shutdown notification.
++    /// Never consume the notification: all readers must observe it.
++    pub(crate) fn receive_until(
++        &self,
++        buffer: &mut [u8],
++        shutdown: BorrowedFd<'_>,
++    ) -> nix::Result<Option<usize>> {
++        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
++        loop {
++            let mut fds = [
++                PollFd::new(shutdown, PollFlags::POLLIN),
++                PollFd::new(self.as_fd(), PollFlags::POLLIN),
++            ];
++            match poll(&mut fds, PollTimeout::NONE) {
++                Ok(_) => {}
++                Err(Errno::EINTR) => continue,
++                Err(error) => return Err(error),
++            }
++            let stopped = fds[0].revents().ok_or(Errno::EIO)?;
++            if stopped.contains(PollFlags::POLLNVAL) {
++                return Err(Errno::EBADF);
++            }
++            if !stopped.is_empty() {
++                return Ok(None);
++            }
++            match self.receive(buffer) {
++                Ok(size) => return Ok(Some(size)),
++                Err(Errno::ENOENT | Errno::EINTR | Errno::EAGAIN) => continue,
++                Err(error) => return Err(error),
++            }
++        }
++    }
++
+     /// Returns the FUSE device of this channel.
+     pub(crate) fn device(&self) -> Arc<DevFuse> {
+         self.0.clone()
+diff --git a/src/session.rs b/src/session.rs
+index ce8859b..d349faa 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -286,6 +286,23 @@ impl<FS: Filesystem> Session<FS> {
+     /// # Errors
+     /// Returns any final error when the session comes to an end.
+     pub fn run(self) -> io::Result<()> {
++        self.run_inner(None)
++    }
++
++    /// Run until the shutdown descriptor becomes readable or hangs up.
++    /// The caller retains the notification writer (for example a pipe's
++    /// write end). All event loops stop without waiting for the kernel's
++    /// connection to end, then the filesystem is destroyed and this
++    /// session's device descriptors and mount are released. Other mount
++    /// namespaces can retain a detached mount but cannot pin the session.
++    ///
++    /// # Errors
++    /// Returns the same session errors as `run`, or a descriptor setup error.
++    pub fn run_until(self, shutdown: OwnedFd) -> io::Result<()> {
++        self.run_inner(Some(Arc::new(shutdown)))
++    }
++
++    fn run_inner(self, shutdown: Option<Arc<OwnedFd>>) -> io::Result<()> {
+         let Session {
+             filesystem,
+             ch,
+@@ -331,6 +348,11 @@ impl<FS: Filesystem> Session<FS> {
+             }
+         }
+         channels.push(ch);
++        if shutdown.is_some() {
++            for channel in &channels {
++                channel.set_nonblocking()?;
++            }
++        }
+
+         let mut threads = Vec::with_capacity(n_threads);
+         let session_id = CURRENT_SESSION.get();
+@@ -346,6 +368,7 @@ impl<FS: Filesystem> Session<FS> {
+                 negotiated,
+                 kernel_capabilities,
+                 kernel_abi: proto_version,
++                shutdown: shutdown.clone(),
+             };
+             threads.push(thread::Builder::new().name(thread_name).spawn(move || {
+                 CURRENT_SESSION.set(session_id);
+@@ -582,6 +605,7 @@ pub(crate) struct SessionEventLoop<FS: Filesystem> {
+     pub(crate) negotiated: InitFlags,
+     pub(crate) kernel_capabilities: InitFlags,
+     pub(crate) kernel_abi: Option<Version>,
++    shutdown: Option<Arc<OwnedFd>>,
+ }
+
+ impl<FS: Filesystem> SessionEventLoop<FS> {
+@@ -593,8 +617,14 @@ impl<FS: Filesystem> SessionEventLoop<FS> {
+         loop {
+             // Read the next request from the given channel to kernel driver
+             // The kernel driver makes sure that we get exactly one request per read
+-            match self.ch.receive_retrying(buf) {
+-                Ok(size) => {
++            let received = if let Some(shutdown) = &self.shutdown {
++                self.ch.receive_until(buf, shutdown.as_fd())
++            } else {
++                self.ch.receive_retrying(buf).map(Some)
++            };
++            match received {
++                Ok(None) => return Ok(()),
++                Ok(Some(size)) => {
+                     match RequestWithSender::new(self.ch.sender(), &buf[..size], self.negotiated) {
+                         // Dispatch request
+                         Some(req) => {

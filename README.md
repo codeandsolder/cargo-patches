@@ -142,7 +142,11 @@ check cover the narrow feature boundary.
 
 The `fuser-nix` family upgrades Fuser's Nix dependency to 0.32 so consumers
 can share the same syscall wrapper generation. Its consumer validation checks
-the updated API and the absence of the old Nix generation.
+the updated API and the absence of the old Nix generation. It also exposes
+`Session::run_until` for event-driven, joined FUSE session shutdown independent
+of foreign references to a detached mount. Validation holds an open mount
+descriptor during shutdown for single-reader, shared-device multi-reader and
+cloned-device multi-reader sessions.
 
 ## Tracing attribute macro Syn 3 migration
 
