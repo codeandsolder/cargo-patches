@@ -1,6 +1,7 @@
 # imaging_cli
 
-The `imaging` command-line tool works with Imaging scene captures. Start with `imaging --help`.
+The `imaging` command-line tool works with Imaging scene captures and SVG documents. Start with
+`imaging --help`.
 
 ## Inspect and validate
 
@@ -18,6 +19,32 @@ Use `validate` to check archive integrity and the drawing's semantics. Validatio
 status 0 on success and 1 on failure. Errors include authored context when available. Use
 `replay` to check how a particular backend renders the drawing.
 
+### Inspect captures from scripts
+
+```sh
+imaging inspect --json --bounds frame.imgscene
+```
+
+`--json` writes one JSON object to stdout. Schema version 1 has these fields.
+
+- `schema_version` versions the report independently of the archive.
+- `archive` contains the file format `version`, a `frame` with pixel `width` and `height`
+  (or null), and counts for `subscenes`, `commands`, `draws`, `fonts` and `images`.
+- `contexts` lists annotations in stored order. Each has a zero-based `subscene`
+  (null for the root), a zero-based `command_index` within it, `kind`, `name` for
+  named kinds, `value_type`, `value` and optional `source` (file, line and column).
+  Integer values (`u64`, `i64`, `usize`) use decimal strings to keep every digit.
+  Strings (`str`) and booleans (`bool`) use the corresponding JSON types.
+- `bounds` appears with `--bounds`. Both `conservative` and `estimate` have a
+  `kind` of `empty` or `unknown` when no rectangle is available. Otherwise the
+  kinds are `bounded` and `estimated`, respectively, with a `rect` of
+  `[x0, y0, x1, y1]` in scene coordinates.
+
+`--bounds` also works in text mode. It rebuilds and validates the drawing, so an
+invalid scene fails before any output. Omit it to inspect a broken recording.
+Geometric bounds exclude rasterization effects and can extend outside the frame.
+Never use the preview estimate for culling.
+
 ## Replay
 
 Replay a capture to PNG using its recorded frame size. Use `.imgscene` for capture filenames.
@@ -28,11 +55,33 @@ The command also accepts `.zip` captures. The preview command
 cargo run -p imaging_cli -- replay test_assets/archives/overstory-dashboard.imgscene out.png
 ```
 
-Replay uses Skia CPU. Use `--backend vello-cpu` to reproduce Vello CPU behavior. The
-command prints validation errors, advisory diagnostics, and backend errors to stderr.
+Replay defaults to Skia CPU. Use `--backend tiny-skia` or `--backend vello-cpu` to reproduce
+behavior on another CPU backend. Validation errors, advisory diagnostics and backend errors
+go to stderr.
 
 To override the recorded dimensions or open a drawing-only archive, supply the size before the output path.
 
 ```sh
 cargo run -p imaging_cli -- replay test_assets/archives/showcase.imgscene 512 512 out.png
 ```
+
+## Render and capture an SVG
+
+Render a trusted SVG or SVGZ at its intrinsic size with Skia CPU. The importer can
+read local images referenced by the document. Relative paths resolve beside the SVG.
+
+```sh
+imaging render-svg illustration.svg preview.png
+imaging render-svg --backend tiny-skia --capture illustration.imgscene illustration.svg tiny.png
+imaging replay --backend vello-cpu illustration.imgscene vello.png
+```
+
+Use `--capture` to save the drawing before rendering. If the chosen backend rejects
+an effect, you can still inspect the capture or try another renderer. The capture
+contains the drawing produced by the SVG adapter, including resolved images and
+text outlines. SVG features the adapter approximated or skipped are reported on
+stderr. Those warnings are separate from the captured drawing.
+
+Text uses installed fonts by default. For reproducible outlines, use
+`--font path/to/font.ttf` to restrict font lookup to one font file. Text without a
+matching font or glyph may be missing. Replay needs neither the SVG nor its fonts.
