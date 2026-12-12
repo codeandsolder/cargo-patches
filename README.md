@@ -187,7 +187,10 @@ the updated API and the absence of the old Nix generation. It also exposes
 `Session::run_until` for event-driven, joined FUSE session shutdown independent
 of foreign references to a detached mount. Validation holds an open mount
 descriptor during shutdown for single-reader, shared-device multi-reader and
-cloned-device multi-reader sessions.
+cloned-device multi-reader sessions. `Session::take_unmounter` transfers mount
+ownership independently of the event loop so callers can coordinate unmount
+helper process creation; validation proves the mount survives session shutdown
+until the transferred owner unmounts it.
 
 ## Tracing attribute macro Syn 3 migration
 
