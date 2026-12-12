@@ -201,3 +201,13 @@ test helper crates from the archive's exact source commit, uses a single
 registry tracing identity, and runs the upstream integration tests plus
 signature preservation regressions. The upstream UI tests are stable-only.
 The private helpers are used only during validation and are not published.
+
+## Exact incircle predicate scratch usage
+
+The `robust-exact-predicates` family imports robust 1.2.0 without changing
+predicate arithmetic or error bounds. The first adaptive expansion has at
+most 96 components. The two 1152-element expansion buffers and tail-only
+scratch are initialized only if the final subtraction-tail correction is
+needed. Final expansion buffer swaps exchange borrows, not arrays. The
+family gate runs the upstream geometric fixture suite and exact square
+circumcircle perturbations across a wide exponent range, including no_std.
