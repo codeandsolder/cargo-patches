@@ -24,7 +24,7 @@ index c2cc869..af8af80 100644
  [target.'cfg(target_arch = "wasm32")'.dependencies]
  web-time.workspace = true
 diff --git a/src/lib.rs b/src/lib.rs
-index 560060e..3978ef3 100644
+index 560060e..d2ab326 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -23,7 +23,7 @@ pub mod keyboard;
@@ -32,20 +32,83 @@ index 560060e..3978ef3 100644
  
  extern crate alloc;
 -use alloc::{vec, vec::Vec};
-+use alloc::vec;
++use alloc::{collections::BTreeMap, vec, vec::Vec};
  
  #[cfg(not(target_arch = "wasm32"))]
  extern crate std;
-@@ -39,7 +39,7 @@ use ui_events::{
+@@ -38,12 +38,13 @@ use ui_events::{
+     ScrollDelta,
      keyboard::KeyboardEvent,
      pointer::{
-         PointerButtonEvent, PointerEvent, PointerGesture, PointerGestureEvent, PointerId,
+-        PointerButtonEvent, PointerEvent, PointerGesture, PointerGestureEvent, PointerId,
 -        PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
-+        PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate, TapCounter,
++        PersistentDeviceId, PointerButtonEvent, PointerEvent, PointerGesture, PointerGestureEvent,
++        PointerId, PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
++        TapCounter,
      },
  };
  use winit::{
-@@ -101,7 +101,15 @@ impl WindowEventReducer {
+-    event::{ElementState, Force, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
++    event::{DeviceId, ElementState, Force, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
+     keyboard::ModifiersState,
+ };
+ 
+@@ -72,6 +73,9 @@ pub struct WindowEventReducer {
+     primary_state: PointerState,
+     /// Click and tap counter.
+     counter: TapCounter,
++    touch_devices: Vec<DeviceId>,
++    touches: BTreeMap<(DeviceId, u64), PointerInfo>,
++    next_touch_id: u64,
+     /// First time an event was received..
+     first_instant: Option<Instant>,
+ }
+@@ -81,6 +85,44 @@ pub struct WindowEventReducer {
+     reason = "There is no alternative to truncation here."
+ )]
+ impl WindowEventReducer {
++    fn touch_pointer(&mut self, key: (DeviceId, u64)) -> Option<PointerInfo> {
++        if let Some(pointer) = self.touches.get(&key) {
++            return Some(*pointer);
++        }
++        let index = self
++            .touch_devices
++            .iter()
++            .position(|device| *device == key.0)
++            .unwrap_or_else(|| {
++                self.touch_devices.push(key.0);
++                self.touch_devices.len() - 1
++            });
++        let persistent_device_id =
++            PersistentDeviceId::new(u64::try_from(index).ok()?.checked_add(1)?);
++        // Native contact IDs occupy the full u64 domain and can be reused by
++        // different devices. Allocate our own transient IDs, reserving 1 for
++        // the primary mouse. A new contact gets a new identity even when the
++        // platform reuses its finger index.
++        let pointer_id = loop {
++            self.next_touch_id = self.next_touch_id.wrapping_add(1).max(2);
++            let candidate = PointerId::new(self.next_touch_id);
++            if !self
++                .touches
++                .values()
++                .any(|pointer| pointer.pointer_id == candidate)
++            {
++                break candidate;
++            }
++        };
++        let pointer = PointerInfo {
++            pointer_id,
++            pointer_type: PointerType::Touch,
++            persistent_device_id,
++        };
++        self.touches.insert(key, pointer);
++        Some(pointer)
++    }
++
+     /// Process a [`WindowEvent`].
+     pub fn reduce(
+         &mut self,
+@@ -101,7 +143,16 @@ impl WindowEventReducer {
          self.primary_state.time = time;
          self.primary_state.scale_factor = scale_factor;
  
@@ -53,6 +116,7 @@ index 560060e..3978ef3 100644
 +        let translated = match we {
 +            WindowEvent::Focused(false) => {
 +                self.counter.reset();
++                self.touches.clear();
 +                self.primary_state.buttons = Default::default();
 +                self.primary_state.count = 0;
 +                self.modifiers = ModifiersState::empty();
@@ -62,7 +126,7 @@ index 560060e..3978ef3 100644
              WindowEvent::ModifiersChanged(m) => {
                  self.modifiers = m.state();
                  self.primary_state.modifiers = keyboard::from_winit_modifier_state(self.modifiers);
-@@ -119,14 +127,13 @@ impl WindowEventReducer {
+@@ -119,14 +170,13 @@ impl WindowEventReducer {
              WindowEvent::CursorMoved { position, .. } => {
                  self.primary_state.position = *position;
  
@@ -80,7 +144,7 @@ index 560060e..3978ef3 100644
                  )))
              }
              WindowEvent::MouseInput {
-@@ -139,13 +146,12 @@ impl WindowEventReducer {
+@@ -139,13 +189,12 @@ impl WindowEventReducer {
                      self.primary_state.buttons.insert(button);
                  }
  
@@ -97,7 +161,7 @@ index 560060e..3978ef3 100644
                  )))
              }
              WindowEvent::MouseInput {
-@@ -158,13 +164,12 @@ impl WindowEventReducer {
+@@ -158,13 +207,12 @@ impl WindowEventReducer {
                      self.primary_state.buttons.remove(button);
                  }
  
@@ -114,15 +178,39 @@ index 560060e..3978ef3 100644
                  )))
              }
              WindowEvent::MouseWheel { delta, .. } => Some(WindowEventTranslation::Pointer(
-@@ -213,6 +218,7 @@ impl WindowEventReducer {
+@@ -197,22 +245,25 @@ impl WindowEventReducer {
+                 )))
+             }
+             WindowEvent::Touch(Touch {
++                device_id,
+                 phase,
+                 id,
+                 location,
+                 force,
+                 ..
+             }) => {
+-                let pointer = PointerInfo {
+-                    pointer_id: PointerId::new(id.saturating_add(1)),
+-                    pointer_type: PointerType::Touch,
+-                    persistent_device_id: None,
+-                };
+-
+                 use TouchPhase::*;
  
++                let key = (*device_id, *id);
++                let pointer = match phase {
++                    Started => self.touch_pointer(key)?,
++                    Moved => *self.touches.get(&key)?,
++                    Cancelled | Ended => self.touches.remove(&key)?,
++                };
++
                  let state = PointerState {
                      time,
 +                    scale_factor,
                      position: *location,
                      modifiers: self.primary_state.modifiers,
                      pressure: if matches!(phase, Ended | Cancelled) {
-@@ -227,31 +233,34 @@ impl WindowEventReducer {
+@@ -227,31 +278,34 @@ impl WindowEventReducer {
                      ..Default::default()
                  };
  
@@ -180,7 +268,7 @@ index 560060e..3978ef3 100644
      }
  }
  
-@@ -264,168 +273,6 @@ pub enum WindowEventTranslation {
+@@ -264,168 +318,6 @@ pub enum WindowEventTranslation {
      Pointer(PointerEvent),
  }
  

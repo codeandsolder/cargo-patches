@@ -224,7 +224,7 @@ fn native_translation_uses_the_same_series_and_focus_reset() {
         phase: TouchPhase::Started,
         location: (20.0, 30.0).into(),
         force: None,
-        id: 8,
+        id: 0,
     });
     let Some(WindowEventTranslation::Pointer(PointerEvent::Down(edge))) =
         reducer.reduce(2.0, &event)
@@ -233,4 +233,44 @@ fn native_translation_uses_the_same_series_and_focus_reset() {
     };
     assert_eq!(edge.state.count, 1);
     assert_eq!(edge.state.scale_factor, 2.0);
+    assert_ne!(edge.pointer.pointer_id, Some(PointerId::PRIMARY));
+    assert!(edge.pointer.persistent_device_id.is_some());
+    let first = edge.pointer;
+    let contact = |id, phase| {
+        WindowEvent::Touch(Touch {
+            device_id,
+            phase,
+            location: (20.0, 30.0).into(),
+            force: None,
+            id,
+        })
+    };
+    let Some(WindowEventTranslation::Pointer(PointerEvent::Down(second))) =
+        reducer.reduce(2.0, &contact(u64::MAX, TouchPhase::Started))
+    else {
+        panic!("second touch expected")
+    };
+    assert_ne!(first.pointer_id, second.pointer.pointer_id);
+    assert_eq!(
+        first.persistent_device_id,
+        second.pointer.persistent_device_id
+    );
+    assert_eq!(second.state.count, 1);
+    let Some(WindowEventTranslation::Pointer(PointerEvent::Up(release))) =
+        reducer.reduce(2.0, &contact(0, TouchPhase::Ended))
+    else {
+        panic!("first release expected")
+    };
+    assert_eq!(release.pointer, first);
+    assert!(
+        reducer
+            .reduce(2.0, &contact(0, TouchPhase::Moved))
+            .is_none()
+    );
+    reducer.reduce(2.0, &WindowEvent::Focused(false));
+    assert!(
+        reducer
+            .reduce(2.0, &contact(u64::MAX, TouchPhase::Ended))
+            .is_none()
+    );
 }
