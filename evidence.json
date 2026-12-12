@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "source": "50571180343032d5d1c019e15c161d72c681aef4",
+  "source": "2cff864052c8d05b7cefc92bd83cff5efa6087b6",
   "families": {
     "atomic-write-file-nix": {
       "key": "76328e27ea0e71ecfd0820cfa3c3a8fb50d40c8483a4d9bf0c7f235fc3703eb0",
@@ -43,8 +43,8 @@
       "commit": "5a18b1013e36960abfa187106ce72d0df49cd082"
     },
     "imaging-glyph-atlas": {
-      "key": "e4c2f891b82e73d9275ccedd5ba1c061bca1acec52a731bad03bde1de6ec7cb2",
-      "commit": "972f9ab5b9656d9c471b2d574b9135e17a56e210"
+      "key": "0fd0df05880f5ac4a56491fd85ab432b5286b123b28766a08a3691492e3cc80a",
+      "commit": "cb989ed7931ac4eb1d24d1249a96168e6907791f"
     },
     "ipmi-transports": {
       "key": "e5ff8e72c3f491a843d600da3c1a401cff6a289759a44125886956926a04656d",
