@@ -20,3 +20,101 @@
  
  [dependencies.serde]
  package = "serde"
+--- a/src/cdt.rs
++++ b/src/cdt.rs
+@@ -526,6 +526,16 @@
+         Ok(())
+     }
+ 
++    fn constrain_existing_edge(
++        &mut self,
++        from: FixedVertexHandle,
++        to: FixedVertexHandle,
++    ) -> Option<(FixedDirectedEdgeHandle, bool)> {
++        let edge = self.get_edge_from_neighbors(from, to)?.fix();
++        let added = self.make_constraint_edge(edge.as_undirected());
++        Some((edge, added))
++    }
++
+     /// Insert two points and creates a constraint between them.
+     ///
+     /// Returns `true` if at least one constraint edge was added.
+@@ -556,6 +566,12 @@
+     /// constraint edge. Use [Self::try_add_constraint] or [Self::add_constraint_and_split] to work
+     /// around that.
+     pub fn add_constraint(&mut self, from: FixedVertexHandle, to: FixedVertexHandle) -> bool {
++        if from == to {
++            return false;
++        }
++        if let Some((_, added)) = self.constrain_existing_edge(from, to) {
++            return added;
++        }
+         let initial_num_constraints = self.num_constraints();
+         self.resolve_splitting_constraint_request(from, to, None);
+ 
+@@ -809,6 +825,12 @@
+         from: FixedVertexHandle,
+         to: FixedVertexHandle,
+     ) -> Vec<FixedDirectedEdgeHandle> {
++        if from == to {
++            return Vec::new();
++        }
++        if let Some((edge, _)) = self.constrain_existing_edge(from, to) {
++            return alloc::vec![edge];
++        }
+         // Identify all potential constraint edge intersections (conflicts). This must be done
+         // beforehand in case that the caller chooses to cancel the operation if any conflict is
+         // detected. No mutation should happen in this case.
+@@ -1233,6 +1255,12 @@
+     where
+         C: Fn(Point2<<V as HasPosition>::Scalar>) -> V,
+     {
++        if from == to {
++            return Vec::new();
++        }
++        if let Some((edge, _)) = self.constrain_existing_edge(from, to) {
++            return alloc::vec![edge];
++        }
+         let r = &|p: Point2<f64>| {
+             let [x, y] = [p.x, p.y].map(|s| {
+                 <<V as HasPosition>::Scalar as NumCast>::from(s)
+@@ -2664,3 +2692,39 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod existing_constraint_tests {
++    use super::*;
++
++    #[test]
++    fn direct_existing_edge_has_correct_orientation_and_count() {
++        let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
++        let a = cdt.insert(Point2::new(0.0, 0.0)).unwrap();
++        let b = cdt.insert(Point2::new(1.0, 0.0)).unwrap();
++        let c = cdt.insert(Point2::new(0.0, 1.0)).unwrap();
++        assert_eq!(cdt.num_constraints(), 0);
++        let original = cdt.get_edge_from_neighbors(a, b).unwrap().fix();
++        assert_eq!(cdt.try_add_constraint(a, b), vec![original]);
++        assert_eq!(
++            cdt.try_add_constraint(b, a),
++            vec![cdt.get_edge_from_neighbors(b, a).unwrap().fix()]
++        );
++        assert_eq!(cdt.num_constraints(), 1);
++        assert!(!cdt.add_constraint(a, b));
++        assert!(cdt.add_constraint(a, c));
++        assert_eq!(cdt.num_constraints(), 2);
++        let edge = cdt.get_edge_from_neighbors(b, c).unwrap().fix();
++        assert_eq!(
++            cdt.add_constraint_and_split(b, c, |_| panic!(
++                "existing edge cannot cross another edge"
++            )),
++            vec![edge]
++        );
++        assert_eq!(cdt.num_constraints(), 3);
++        assert!(cdt.try_add_constraint(a, a).is_empty());
++        assert!(!cdt.add_constraint(a, a));
++        assert!(cdt.add_constraint_and_split(a, a, |p| p).is_empty());
++        cdt.cdt_sanity_check();
++    }
++}
