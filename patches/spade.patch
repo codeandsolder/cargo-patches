@@ -95,10 +95,10 @@
 +        let c = cdt.insert(Point2::new(0.0, 1.0)).unwrap();
 +        assert_eq!(cdt.num_constraints(), 0);
 +        let original = cdt.get_edge_from_neighbors(a, b).unwrap().fix();
-+        assert_eq!(cdt.try_add_constraint(a, b), vec![original]);
++        assert_eq!(cdt.try_add_constraint(a, b), alloc::vec![original]);
 +        assert_eq!(
 +            cdt.try_add_constraint(b, a),
-+            vec![cdt.get_edge_from_neighbors(b, a).unwrap().fix()]
++            alloc::vec![cdt.get_edge_from_neighbors(b, a).unwrap().fix()]
 +        );
 +        assert_eq!(cdt.num_constraints(), 1);
 +        assert!(!cdt.add_constraint(a, b));
@@ -109,7 +109,7 @@
 +            cdt.add_constraint_and_split(b, c, |_| panic!(
 +                "existing edge cannot cross another edge"
 +            )),
-+            vec![edge]
++            alloc::vec![edge]
 +        );
 +        assert_eq!(cdt.num_constraints(), 3);
 +        assert!(cdt.try_add_constraint(a, a).is_empty());
