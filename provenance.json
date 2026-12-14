@@ -1,0 +1,101 @@
+{
+  "family": "leptos-modernization",
+  "packages": [
+    {
+      "name": "hydration_context",
+      "version": "0.3.2",
+      "checksum": "285b05858fe7d58c5eff059f7b46c228fd86996d996c59eb35fc0340d174f640",
+      "patch": "patches/hydration_context.patch"
+    },
+    {
+      "name": "leptos",
+      "version": "0.8.23",
+      "checksum": "4b0f9f061ff585050a77e18b93a58d6c881c6785f473fc98924c4f77da50d891",
+      "patch": "patches/leptos.patch"
+    },
+    {
+      "name": "leptos_axum",
+      "version": "0.8.10",
+      "checksum": "513e2dd5fe81512b53304429b9ca77cceb954d23af88921c0c33119380f07cbe",
+      "patch": "patches/leptos_axum.patch"
+    },
+    {
+      "name": "leptos_dom",
+      "version": "0.8.8",
+      "checksum": "35742e9ed8f8aaf9e549b454c68a7ac0992536e06856365639b111f72ab07884",
+      "patch": "patches/leptos_dom.patch"
+    },
+    {
+      "name": "leptos_hot_reload",
+      "version": "0.8.7",
+      "checksum": "d84989bd3d604e66adbfe13a32bec2ea47bdcb6c9fcd643f784facbb32f6ef10",
+      "patch": "patches/leptos_hot_reload.patch"
+    },
+    {
+      "name": "leptos_meta",
+      "version": "0.8.7",
+      "checksum": "987b1a07addba2647da43c0689408cccc0f428236b714ea606127b9e347d35d8",
+      "patch": "patches/leptos_meta.patch"
+    },
+    {
+      "name": "leptos_router",
+      "version": "0.8.17",
+      "checksum": "f92787ebcb5f25af6a67513dacfd75cbffce5bda3f361e2e947c3fc4e3adc14b",
+      "patch": "patches/leptos_router.patch"
+    },
+    {
+      "name": "leptos_server",
+      "version": "0.8.8",
+      "checksum": "202b2d1261c22d886f307934760a6bb566444f68f39b24f6f10defdc23633049",
+      "patch": "patches/leptos_server.patch"
+    },
+    {
+      "name": "reactive_graph",
+      "version": "0.2.16",
+      "checksum": "3bcec36a2d1b9a53a4129b3270b19e3df6f6b88c2e7c97ed9404dc9307f137d7",
+      "patch": "patches/reactive_graph.patch"
+    },
+    {
+      "name": "reactive_stores",
+      "version": "0.4.4",
+      "checksum": "a29e469b556f25486678e9f5f65fa21a0351d98affde9a7eea9fee286bf8ebd6",
+      "patch": "patches/reactive_stores.patch"
+    },
+    {
+      "name": "server_fn",
+      "version": "0.8.13",
+      "checksum": "be8559dd05af1b5b7e363a150616589d5a88af5187273f7f331ba0dae8922812",
+      "patch": "patches/server_fn.patch"
+    },
+    {
+      "name": "tachys",
+      "version": "0.2.19",
+      "checksum": "e47e2220bb9d2a3be976a22a0fb7685a0b84499bb11ea5cb3bbc82907675ac68",
+      "patch": "patches/tachys.patch"
+    },
+    {
+      "name": "either_of",
+      "version": "0.1.9",
+      "checksum": "5060e0a4cbf26a87550792688ade88e6b8aec9208613631a7a363bda7bc2d4cd",
+      "patch": "patches/either_of.patch"
+    },
+    {
+      "name": "leptos_macro",
+      "version": "0.8.20",
+      "checksum": "0066e6f8003dbedea0900a2d7ad11734ab1a541330718866dd4b9a394a032127",
+      "patch": "patches/leptos_macro.patch"
+    },
+    {
+      "name": "wasm_split_macros",
+      "version": "0.2.2",
+      "checksum": "3e653af7ee4a9ef0fce481a9ec6f43cb78de20d0cdb4f4f5862e1dc6e407e6c8",
+      "patch": "patches/wasm_split_macros.patch"
+    },
+    {
+      "name": "config",
+      "version": "0.15.27",
+      "checksum": "38e9fbc53afcec54441422f1c596cd054655b32e70e1cbac956651b7b175a404",
+      "patch": "patches/config.patch"
+    }
+  ]
+}
