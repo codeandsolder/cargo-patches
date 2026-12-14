@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "source": "f6a195b962ecc547889be71c0f2bce0f088e4389",
+  "source": "72ecca94e86f00dac8c578bfd6928c473322cebc",
   "families": {
     "atomic-write-file-nix": {
       "key": "c623ccea7a0b625a5149254c3d724f9fe191c231aa03ae43ac53f27d932b5240",
@@ -101,6 +101,10 @@
     "robust-exact-predicates": {
       "key": "308859705dd082230158437dfd1d3f6d8790ea61022d14bff7d3892e7cfbd15f",
       "commit": "4443868bce8e743c8cf8b7233996871810327125"
+    },
+    "syn3-native-derives": {
+      "key": "0d5b2f41aebf7ac0cd25520ac6f9f56adf490e063d1e24ccb927629b87dac657",
+      "commit": "ed5cf77acb03e8820f12d163e84dc5eaa5e2d68c"
     },
     "tracing-attributes": {
       "key": "3fbc700d5fb93c555a24b7452b57f0ece17948c06f2f6e359b63c7c228967161",
