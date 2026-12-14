@@ -1,0 +1,39 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -51,9 +51,6 @@
+ version = "0.3"
+ default-features = true
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+ [dependencies.reactive_graph]
+ version = "0.2.13"
+ 
+--- a/src/helpers.rs
++++ b/src/helpers.rs
+@@ -1,6 +1,5 @@
+ //! A variety of DOM utility functions.
+ 
+-use or_poisoned::OrPoisoned;
+ #[cfg(debug_assertions)]
+ use reactive_graph::diagnostics::SpecialNonReactiveZone;
+ use reactive_graph::owner::Owner;
+@@ -381,7 +380,7 @@
+     Owner::on_cleanup({
+         let timer = Arc::clone(&timer);
+         move || {
+-            if let Some(timer) = timer.write().or_poisoned().take() {
++            if let Some(timer) = timer.write().expect("lock poisoned").take() {
+                 timer.clear();
+             }
+         }
+@@ -401,7 +400,7 @@
+             delay,
+         );
+         if let Ok(handle) = handle {
+-            *timer.write().or_poisoned() = Some(handle);
++            *timer.write().expect("lock poisoned") = Some(handle);
+         }
+     }
+ }

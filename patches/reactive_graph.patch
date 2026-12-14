@@ -1,0 +1,1292 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -101,11 +101,8 @@
+ version = "2.13"
+ default-features = true
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+-[dependencies.paste]
+-version = "1.0"
++[dependencies.pastey]
++version = "0.2"
+ default-features = true
+ 
+ [dependencies.pin-project-lite]
+--- a/src/callback.rs
++++ b/src/callback.rs
+@@ -104,7 +104,7 @@
+             $($arg: 'static,)*
+         {
+             fn from(f: F) -> Self {
+-                paste::paste!(
++                pastey::paste!(
+                     Self::new(move |($([<$arg:lower>],)*)| f($([<$arg:lower>]),*).into())
+                 )
+             }
+@@ -184,7 +184,7 @@
+             $($arg: Send + Sync + 'static,)*
+         {
+             fn from(f: F) -> Self {
+-                paste::paste!(
++                pastey::paste!(
+                     Self::new(move |($([<$arg:lower>],)*)| f($([<$arg:lower>]),*).into())
+                 )
+             }
+--- a/src/computed/async_derived/arc_async_derived.rs
++++ b/src/computed/async_derived/arc_async_derived.rs
+@@ -27,7 +27,6 @@
+ use async_lock::RwLock as AsyncRwLock;
+ use core::fmt::Debug;
+ use futures::{channel::oneshot, FutureExt, StreamExt};
+-use or_poisoned::OrPoisoned;
+ use std::{
+     future::Future,
+     mem,
+@@ -273,11 +272,11 @@
+                 let initial = initial_fut.as_mut().now_or_never();
+                 match initial {
+                     None => {
+-                        inner.write().or_poisoned().notifier.notify();
++                        inner.write().expect("lock poisoned").notifier.notify();
+                         (false, Some(initial_fut))
+                     }
+                     Some(orig_value) => {
+-                        let mut guard = this.inner.write().or_poisoned();
++                        let mut guard = this.inner.write().expect("lock poisoned");
+ 
+                         guard.state = AsyncDerivedState::Clean;
+                         *value.blocking_write() = orig_value;
+@@ -335,7 +334,7 @@
+                             match (value.upgrade(), inner.upgrade(), wakers.upgrade(), loading.upgrade()) {
+                                 (Some(value), Some(inner), Some(wakers), Some(loading)) => {
+                                     // generate new Future
+-                                    let owner = inner.read().or_poisoned().owner.clone();
++                                    let owner = inner.read().expect("lock poisoned").owner.clone();
+                                     let fut = initial_fut.take().unwrap_or_else(|| {
+                                         let fut = if $should_track {
+                                             owner.with_cleanup(|| {
+@@ -366,7 +365,7 @@
+                                     loading.store(true, Ordering::Relaxed);
+ 
+                                     let this_version = {
+-                                        let mut guard = inner.write().or_poisoned();
++                                        let mut guard = inner.write().expect("lock poisoned");
+                                         guard.version += 1;
+                                         let version = guard.version;
+                                         let suspense_ids = mem::take(&mut guard.suspenses)
+@@ -380,7 +379,7 @@
+                                     let new_value = fut.await;
+ 
+                                     let latest_version = {
+-                                        let mut guard = inner.write().or_poisoned();
++                                        let mut guard = inner.write().expect("lock poisoned");
+                                         drop(mem::take(&mut guard.pending_suspenses));
+                                         guard.version
+                                     };
+@@ -428,13 +427,13 @@
+         // clear `loading` and take the workers under one lock, to prevent polling
+         // from registering a waker that's never woken
+         let pending_wakers = {
+-            let mut wakers = wakers.write().or_poisoned();
++            let mut wakers = wakers.write().expect("lock poisoned");
+             loading.store(false, Ordering::Relaxed);
+             mem::take(&mut *wakers)
+         };
+ 
+         let prev_state = mem::replace(
+-            &mut inner.write().or_poisoned().state,
++            &mut inner.write().expect("lock poisoned").state,
+             AsyncDerivedState::Notifying,
+         );
+ 
+@@ -447,7 +446,7 @@
+         }
+ 
+         // notify reactive subscribers that we're not loading any more
+-        let subs = inner.read().or_poisoned().subscribers.clone();
++        let subs = inner.read().expect("lock poisoned").subscribers.clone();
+         for sub in subs {
+             sub.mark_dirty();
+         }
+@@ -460,7 +459,7 @@
+         // if this was marked dirty before notifications began, this means it
+         // had been notified while loading; marking it clean will cause it not to
+         // run on the next tick of the async loop, so here it should be left dirty
+-        inner.write().or_poisoned().state = prev_state;
++        inner.write().expect("lock poisoned").state = prev_state;
+     }
+ }
+ 
+@@ -664,7 +663,7 @@
+             // register the suspense context with our list of them, to be notified later if this re-runs
+             self.inner
+                 .write()
+-                .or_poisoned()
++                .expect("lock poisoned")
+                 .suspenses
+                 .push(suspense_context);
+         }
+@@ -686,7 +685,7 @@
+     fn try_write(&self) -> Option<impl UntrackableGuard<Target = Self::Value>> {
+         // increment the version, such that a rerun triggered previously does not overwrite this
+         // new value
+-        let mut guard = self.inner.write().or_poisoned();
++        let mut guard = self.inner.write().expect("lock poisoned");
+         guard.version += 1;
+ 
+         // tell any suspenses to stop waiting for this
+@@ -704,7 +703,7 @@
+     ) -> Option<impl DerefMut<Target = Self::Value>> {
+         // increment the version, such that a rerun triggered previously does not overwrite this
+         // new value
+-        let mut guard = self.inner.write().or_poisoned();
++        let mut guard = self.inner.write().expect("lock poisoned");
+         guard.version += 1;
+ 
+         // tell any suspenses to stop waiting for this
+--- a/src/computed/async_derived/async_derived.rs
++++ b/src/computed/async_derived/async_derived.rs
+@@ -14,7 +14,6 @@
+     unwrap_signal,
+ };
+ use core::fmt::Debug;
+-use or_poisoned::OrPoisoned;
+ use std::{
+     future::Future,
+     mem,
+@@ -353,7 +352,7 @@
+             .try_with_value(|n| n.value.blocking_write_arc())?;
+ 
+         self.inner.try_with_value(|n| {
+-            let mut guard = n.inner.write().or_poisoned();
++            let mut guard = n.inner.write().expect("lock poisoned");
+             // increment the version, such that a rerun triggered previously does not overwrite this
+             // new value
+             guard.version += 1;
+@@ -373,7 +372,7 @@
+         &self,
+     ) -> Option<impl DerefMut<Target = Self::Value>> {
+         self.inner.try_with_value(|n| {
+-            let mut guard = n.inner.write().or_poisoned();
++            let mut guard = n.inner.write().expect("lock poisoned");
+             // increment the version, such that a rerun triggered previously does not overwrite this
+             // new value
+             guard.version += 1;
+--- a/src/computed/async_derived/future_impls.rs
++++ b/src/computed/async_derived/future_impls.rs
+@@ -10,7 +10,6 @@
+     unwrap_signal,
+ };
+ use futures::pin_mut;
+-use or_poisoned::OrPoisoned;
+ use std::{
+     future::{Future, IntoFuture},
+     pin::Pin,
+@@ -60,7 +59,7 @@
+         let waker = cx.waker();
+         self.source.track();
+         // hold the `wakers` lock across the change in `loading`
+-        let mut wakers = self.wakers.write().or_poisoned();
++        let mut wakers = self.wakers.write().expect("lock poisoned");
+         if self.loading.load(Ordering::Relaxed) {
+             wakers.push(waker.clone());
+             Poll::Pending
+@@ -133,13 +132,13 @@
+         if let Some(suspense_context) = use_context::<SuspenseContext>() {
+             self.inner
+                 .write()
+-                .or_poisoned()
++                .expect("lock poisoned")
+                 .suspenses
+                 .push(suspense_context);
+         }
+ 
+         pin_mut!(value);
+-        let mut wakers = self.wakers.write().or_poisoned();
++        let mut wakers = self.wakers.write().expect("lock poisoned");
+         match (self.loading.load(Ordering::Relaxed), value.poll(cx)) {
+             (true, _) => {
+                 wakers.push(waker.clone());
+@@ -206,7 +205,7 @@
+         self.source.track();
+         let value = self.value.read_arc();
+         pin_mut!(value);
+-        let mut wakers = self.wakers.write().or_poisoned();
++        let mut wakers = self.wakers.write().expect("lock poisoned");
+         match (self.loading.load(Ordering::Relaxed), value.poll(cx)) {
+             (true, _) => {
+                 wakers.push(waker.clone());
+--- a/src/computed/async_derived/inner.rs
++++ b/src/computed/async_derived/inner.rs
+@@ -8,7 +8,6 @@
+     },
+     owner::Owner,
+ };
+-use or_poisoned::OrPoisoned;
+ use std::sync::RwLock;
+ 
+ pub(crate) struct ArcAsyncDerivedInner {
+@@ -35,7 +34,7 @@
+ 
+ impl ReactiveNode for RwLock<ArcAsyncDerivedInner> {
+     fn mark_dirty(&self) {
+-        let mut lock = self.write().or_poisoned();
++        let mut lock = self.write().expect("lock poisoned");
+         if lock.state != AsyncDerivedState::Notifying {
+             lock.state = AsyncDerivedState::Dirty;
+             lock.notifier.notify();
+@@ -43,21 +42,21 @@
+     }
+ 
+     fn mark_check(&self) {
+-        let mut lock = self.write().or_poisoned();
++        let mut lock = self.write().expect("lock poisoned");
+         if lock.state != AsyncDerivedState::Notifying {
+             lock.notifier.notify();
+         }
+     }
+ 
+     fn mark_subscribers_check(&self) {
+-        let subs = self.read().or_poisoned().subscribers.clone();
++        let subs = self.read().expect("lock poisoned").subscribers.clone();
+         for sub in subs {
+             sub.mark_check();
+         }
+     }
+ 
+     fn update_if_necessary(&self) -> bool {
+-        let mut guard = self.write().or_poisoned();
++        let mut guard = self.write().expect("lock poisoned");
+         let (is_dirty, sources) = (
+             guard.state == AsyncDerivedState::Dirty,
+             (guard.state != AsyncDerivedState::Notifying)
+@@ -81,27 +80,27 @@
+ 
+ impl Source for RwLock<ArcAsyncDerivedInner> {
+     fn add_subscriber(&self, subscriber: AnySubscriber) {
+-        self.write().or_poisoned().subscribers.subscribe(subscriber);
++        self.write().expect("lock poisoned").subscribers.subscribe(subscriber);
+     }
+ 
+     fn remove_subscriber(&self, subscriber: &AnySubscriber) {
+         self.write()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .subscribers
+             .unsubscribe(subscriber);
+     }
+ 
+     fn clear_subscribers(&self) {
+-        self.write().or_poisoned().subscribers.take();
++        self.write().expect("lock poisoned").subscribers.take();
+     }
+ }
+ 
+ impl Subscriber for RwLock<ArcAsyncDerivedInner> {
+     fn add_source(&self, source: AnySource) {
+-        self.write().or_poisoned().sources.insert(source);
++        self.write().expect("lock poisoned").sources.insert(source);
+     }
+ 
+     fn clear_sources(&self, subscriber: &AnySubscriber) {
+-        self.write().or_poisoned().sources.clear_sources(subscriber);
++        self.write().expect("lock poisoned").sources.clear_sources(subscriber);
+     }
+ }
+--- a/src/computed/async_derived/mod.rs
++++ b/src/computed/async_derived/mod.rs
+@@ -117,7 +117,6 @@
+         traits::{Update, Write},
+     };
+     use futures::channel::oneshot::Sender;
+-    use or_poisoned::OrPoisoned;
+     use slotmap::{DefaultKey, SlotMap};
+     use std::sync::{Arc, Mutex};
+ 
+@@ -129,7 +128,7 @@
+     impl LocalResourceNotifier {
+         /// Send the notification. If the inner channel has already been used, this does nothing.
+         pub fn notify(&mut self) {
+-            if let Some(tx) = self.0.lock().or_poisoned().take() {
++            if let Some(tx) = self.0.lock().expect("lock poisoned").take() {
+                 if tx.send(()).is_err() {
+                     crate::log_warning(format_args!(
+                         "A local-resource notification could not be delivered \
+--- a/src/computed/inner.rs
++++ b/src/computed/inner.rs
+@@ -5,7 +5,6 @@
+     },
+     owner::{Owner, Storage, StorageAccess},
+ };
+-use or_poisoned::OrPoisoned;
+ use std::{
+     fmt::Debug,
+     sync::{Arc, RwLock, RwLockWriteGuard},
+@@ -68,7 +67,7 @@
+ {
+     fn mark_dirty(&self) {
+         let subs = {
+-            let mut lock = self.reactivity.write().or_poisoned();
++            let mut lock = self.reactivity.write().expect("lock poisoned");
+             lock.state = ReactiveNodeState::Dirty;
+             lock.subscribers.clone()
+         };
+@@ -82,7 +81,7 @@
+         /// codegen optimisation:
+         fn inner(reactivity: &RwLock<MemoInnerReactivity>) {
+             let subs = {
+-                let mut lock = reactivity.write().or_poisoned();
++                let mut lock = reactivity.write().expect("lock poisoned");
+                 if lock.state != ReactiveNodeState::Dirty {
+                     lock.state = ReactiveNodeState::Check;
+                 }
+@@ -97,7 +96,7 @@
+     }
+ 
+     fn mark_subscribers_check(&self) {
+-        let subs = self.reactivity.read().or_poisoned().subscribers.clone();
++        let subs = self.reactivity.read().expect("lock poisoned").subscribers.clone();
+         for sub in subs {
+             sub.mark_check();
+         }
+@@ -107,7 +106,7 @@
+         /// codegen optimisation:
+         fn needs_update(reactivity: &RwLock<MemoInnerReactivity>) -> bool {
+             let (state, sources) = {
+-                let inner = reactivity.read().or_poisoned();
++                let inner = reactivity.read().expect("lock poisoned");
+                 (inner.state, inner.sources.clone())
+             };
+             match state {
+@@ -116,7 +115,7 @@
+                 ReactiveNodeState::Check => {
+                     (&sources).into_iter().any(|source| {
+                         source.update_if_necessary()
+-                            || reactivity.read().or_poisoned().state
++                            || reactivity.read().expect("lock poisoned").state
+                                 == ReactiveNodeState::Dirty
+                     })
+                 }
+@@ -125,14 +124,14 @@
+ 
+         if needs_update(&self.reactivity) {
+             // No deadlock risk, because we only hold the value lock.
+-            let value = self.value.write().or_poisoned().take();
++            let value = self.value.write().expect("lock poisoned").take();
+ 
+             /// codegen optimisation:
+             fn inner_1(
+                 reactivity: &RwLock<MemoInnerReactivity>,
+             ) -> AnySubscriber {
+                 let any_subscriber =
+-                    reactivity.read().or_poisoned().any_subscriber.clone();
++                    reactivity.read().expect("lock poisoned").any_subscriber.clone();
+                 any_subscriber.clear_sources(&any_subscriber);
+                 any_subscriber
+             }
+@@ -145,10 +144,10 @@
+             });
+ 
+             // Two locks are acquired, so order matters.
+-            let reactivity_lock = self.reactivity.write().or_poisoned();
++            let reactivity_lock = self.reactivity.write().expect("lock poisoned");
+             {
+                 // Safety: Can block endlessly if the user is has a ReadGuard on the value
+-                let mut value_lock = self.value.write().or_poisoned();
++                let mut value_lock = self.value.write().expect("lock poisoned");
+                 *value_lock = Some(S::wrap(new_value));
+             }
+ 
+@@ -180,7 +179,7 @@
+         } else {
+             /// codegen optimisation:
+             fn inner(reactivity: &RwLock<MemoInnerReactivity>) -> bool {
+-                let mut lock = reactivity.write().or_poisoned();
++                let mut lock = reactivity.write().expect("lock poisoned");
+                 lock.state = ReactiveNodeState::Clean;
+                 false
+             }
+@@ -194,20 +193,20 @@
+     S: Storage<T>,
+ {
+     fn add_subscriber(&self, subscriber: AnySubscriber) {
+-        let mut lock = self.reactivity.write().or_poisoned();
++        let mut lock = self.reactivity.write().expect("lock poisoned");
+         lock.subscribers.subscribe(subscriber);
+     }
+ 
+     fn remove_subscriber(&self, subscriber: &AnySubscriber) {
+         self.reactivity
+             .write()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .subscribers
+             .unsubscribe(subscriber);
+     }
+ 
+     fn clear_subscribers(&self) {
+-        self.reactivity.write().or_poisoned().subscribers.take();
++        self.reactivity.write().expect("lock poisoned").subscribers.take();
+     }
+ }
+ 
+@@ -216,13 +215,13 @@
+     S: Storage<T>,
+ {
+     fn add_source(&self, source: AnySource) {
+-        self.reactivity.write().or_poisoned().sources.insert(source);
++        self.reactivity.write().expect("lock poisoned").sources.insert(source);
+     }
+ 
+     fn clear_sources(&self, subscriber: &AnySubscriber) {
+         self.reactivity
+             .write()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .sources
+             .clear_sources(subscriber);
+     }
+--- a/src/computed/selector.rs
++++ b/src/computed/selector.rs
+@@ -3,7 +3,6 @@
+     signal::ArcRwSignal,
+     traits::{Track, Update},
+ };
+-use or_poisoned::OrPoisoned;
+ use rustc_hash::FxHashMap;
+ use std::{
+     hash::Hash,
+@@ -98,9 +97,9 @@
+             let v = Arc::clone(&v);
+             move |prev: Option<T>| {
+                 let next_value = source();
+-                *v.write().or_poisoned() = Some(next_value.clone());
++                *v.write().expect("lock poisoned") = Some(next_value.clone());
+                 if prev.as_ref() != Some(&next_value) {
+-                    for (key, signal) in &*subs.read().or_poisoned() {
++                    for (key, signal) in &*subs.read().expect("lock poisoned") {
+                         if f(key, &next_value)
+                             || (prev.is_some()
+                                 && f(key, prev.as_ref().unwrap()))
+@@ -119,29 +118,29 @@
+     /// Reactively checks whether the given key is selected.
+     pub fn selected(&self, key: &T) -> bool {
+         let read = {
+-            let sub = self.subs.read().or_poisoned().get(key).cloned();
++            let sub = self.subs.read().expect("lock poisoned").get(key).cloned();
+             sub.unwrap_or_else(|| {
+                 self.subs
+                     .write()
+-                    .or_poisoned()
++                    .expect("lock poisoned")
+                     .entry(key.clone())
+                     .or_insert_with(|| ArcRwSignal::new(false))
+                     .clone()
+             })
+         };
+         read.track();
+-        (self.f)(key, self.v.read().or_poisoned().as_ref().unwrap())
++        (self.f)(key, self.v.read().expect("lock poisoned").as_ref().unwrap())
+     }
+ 
+     /// Removes the listener for the given key.
+     pub fn remove(&self, key: &T) {
+-        let mut subs = self.subs.write().or_poisoned();
++        let mut subs = self.subs.write().expect("lock poisoned");
+         subs.remove(key);
+     }
+ 
+     /// Clears the listeners for all keys.
+     pub fn clear(&self) {
+-        let mut subs = self.subs.write().or_poisoned();
++        let mut subs = self.subs.write().expect("lock poisoned");
+         subs.clear();
+     }
+ }
+--- a/src/effect/effect.rs
++++ b/src/effect/effect.rs
+@@ -10,7 +10,6 @@
+ };
+ use any_spawner::Executor;
+ use futures::StreamExt;
+-use or_poisoned::OrPoisoned;
+ use std::{
+     mem,
+     sync::{atomic::AtomicBool, Arc, RwLock},
+@@ -189,13 +188,13 @@
+                             subscriber.clear_sources(&subscriber);
+ 
+                             let old_value =
+-                                mem::take(&mut *value.write().or_poisoned());
++                                mem::take(&mut *value.write().expect("lock poisoned"));
+                             let new_value = owner.with_cleanup(|| {
+                                 subscriber.with_observer(|| {
+                                     run_in_effect_scope(|| fun.run(old_value))
+                                 })
+                             });
+-                            *value.write().or_poisoned() = Some(new_value);
++                            *value.write().expect("lock poisoned") = Some(new_value);
+                         }
+                     }
+                 }
+@@ -340,14 +339,14 @@
+                             subscriber.clear_sources(&subscriber);
+ 
+                             let old_dep_value = mem::take(
+-                                &mut *dep_value.write().or_poisoned(),
++                                &mut *dep_value.write().expect("lock poisoned"),
+                             );
+                             let new_dep_value = owner.with_cleanup(|| {
+                                 subscriber.with_observer(&mut dependency_fn)
+                             });
+ 
+                             let old_watch_value = mem::take(
+-                                &mut *watch_value.write().or_poisoned(),
++                                &mut *watch_value.write().expect("lock poisoned"),
+                             );
+ 
+                             if immediate || !first_run {
+@@ -357,11 +356,11 @@
+                                     old_watch_value,
+                                 );
+ 
+-                                *watch_value.write().or_poisoned() =
++                                *watch_value.write().expect("lock poisoned") =
+                                     Some(new_watch_value);
+                             }
+ 
+-                            *dep_value.write().or_poisoned() =
++                            *dep_value.write().expect("lock poisoned") =
+                                 Some(new_dep_value);
+ 
+                             first_run = false;
+@@ -425,13 +424,13 @@
+                         subscriber.clear_sources(&subscriber);
+ 
+                         let old_value =
+-                            mem::take(&mut *value.write().or_poisoned());
++                            mem::take(&mut *value.write().expect("lock poisoned"));
+                         let new_value = owner.with_cleanup(|| {
+                             subscriber.with_observer(|| {
+                                 run_in_effect_scope(|| fun.run(old_value))
+                             })
+                         });
+-                        *value.write().or_poisoned() = Some(new_value);
++                        *value.write().expect("lock poisoned") = Some(new_value);
+                     }
+                 }
+             }
+@@ -478,14 +477,14 @@
+                             subscriber.clear_sources(&subscriber);
+ 
+                             let old_dep_value = mem::take(
+-                                &mut *dep_value.write().or_poisoned(),
++                                &mut *dep_value.write().expect("lock poisoned"),
+                             );
+                             let new_dep_value = owner.with_cleanup(|| {
+                                 subscriber.with_observer(&mut dependency_fn)
+                             });
+ 
+                             let old_watch_value = mem::take(
+-                                &mut *watch_value.write().or_poisoned(),
++                                &mut *watch_value.write().expect("lock poisoned"),
+                             );
+ 
+                             if immediate || !first_run {
+@@ -495,11 +494,11 @@
+                                     old_watch_value,
+                                 );
+ 
+-                                *watch_value.write().or_poisoned() =
++                                *watch_value.write().expect("lock poisoned") =
+                                     Some(new_watch_value);
+                             }
+ 
+-                            *dep_value.write().or_poisoned() =
++                            *dep_value.write().expect("lock poisoned") =
+                                 Some(new_dep_value);
+ 
+                             first_run = false;
+--- a/src/effect/immediate.rs
++++ b/src/effect/immediate.rs
+@@ -3,7 +3,6 @@
+     owner::on_cleanup,
+     traits::{DefinedAt, Dispose},
+ };
+-use or_poisoned::OrPoisoned;
+ use std::{
+     panic::Location,
+     sync::{Arc, Mutex, RwLock},
+@@ -143,7 +142,7 @@
+ 
+ impl DefinedAt for ImmediateEffect {
+     fn defined_at(&self) -> Option<&'static Location<'static>> {
+-        self.inner.as_ref()?.read().or_poisoned().defined_at()
++        self.inner.as_ref()?.read().expect("lock poisoned").defined_at()
+     }
+ }
+ 
+@@ -158,7 +157,7 @@
+     impl Drop for ExecuteOnDrop {
+         fn drop(&mut self) {
+             let effects = {
+-                let mut batch = inner::BATCH.write().or_poisoned();
++                let mut batch = inner::BATCH.write().expect("lock poisoned");
+                 batch.take().unwrap().into_inner().expect("lock poisoned")
+             };
+             // TODO: Should we skip the effects if it's panicking?
+@@ -169,7 +168,7 @@
+     }
+     let mut execute_on_drop = None;
+     {
+-        let mut batch = inner::BATCH.write().or_poisoned();
++        let mut batch = inner::BATCH.write().expect("lock poisoned");
+         if batch.is_none() {
+             execute_on_drop = Some(ExecuteOnDrop);
+         } else {
+@@ -193,7 +192,6 @@
+         traits::DefinedAt,
+     };
+     use indexmap::IndexSet;
+-    use or_poisoned::OrPoisoned;
+     use std::{
+         panic::Location,
+         sync::{Arc, RwLock, Weak},
+@@ -300,7 +298,7 @@
+ 
+         fn update_if_necessary(&self) -> bool {
+             let state = {
+-                let guard = self.read().or_poisoned();
++                let guard = self.read().expect("lock poisoned");
+ 
+                 if guard.owner.paused() {
+                     return false;
+@@ -312,7 +310,7 @@
+             let needs_update = match state {
+                 ReactiveNodeState::Clean => false,
+                 ReactiveNodeState::Check => {
+-                    let sources = self.read().or_poisoned().sources.clone();
++                    let sources = self.read().expect("lock poisoned").sources.clone();
+                     sources
+                         .into_iter()
+                         .any(|source| source.update_if_necessary())
+@@ -321,10 +319,10 @@
+             };
+ 
+             {
+-                if let Some(batch) = &*BATCH.read().or_poisoned() {
+-                    let mut batch = batch.write().or_poisoned();
++                if let Some(batch) = &*BATCH.read().expect("lock poisoned") {
++                    let mut batch = batch.write().expect("lock poisoned");
+                     let subscriber =
+-                        self.read().or_poisoned().any_subscriber.clone();
++                        self.read().expect("lock poisoned").any_subscriber.clone();
+ 
+                     batch.insert(subscriber);
+                     return needs_update;
+@@ -332,7 +330,7 @@
+             }
+ 
+             if needs_update {
+-                let mut guard = self.write().or_poisoned();
++                let mut guard = self.write().expect("lock poisoned");
+ 
+                 let owner = guard.owner.clone();
+                 let any_subscriber = guard.any_subscriber.clone();
+@@ -359,7 +357,7 @@
+                 // Note that *this could happen in parallel across threads*.
+                 owner.with_cleanup(|| any_subscriber.with_observer(|| fun()));
+ 
+-                let mut guard = self.write().or_poisoned();
++                let mut guard = self.write().expect("lock poisoned");
+ 
+                 // This run has completed.
+                 guard.run_done_count += 1;
+@@ -387,21 +385,21 @@
+         }
+ 
+         fn mark_check(&self) {
+-            self.write().or_poisoned().state = ReactiveNodeState::Check;
++            self.write().expect("lock poisoned").state = ReactiveNodeState::Check;
+             let any_subscriber =
+-                self.read().or_poisoned().any_subscriber.clone();
++                self.read().expect("lock poisoned").any_subscriber.clone();
+             any_subscriber.with_observer(|| self.update_if_necessary());
+         }
+ 
+         fn mark_dirty(&self) {
+-            self.write().or_poisoned().state = ReactiveNodeState::Dirty;
++            self.write().expect("lock poisoned").state = ReactiveNodeState::Dirty;
+             self.update_if_necessary();
+         }
+     }
+ 
+     impl Subscriber for RwLock<EffectInner> {
+         fn add_source(&self, source: AnySource) {
+-            let mut guard = self.write().or_poisoned();
++            let mut guard = self.write().expect("lock poisoned");
+             if guard.run_done_max < guard.run_count_start
+                 && guard.last_run_thread_id == thread::current().id()
+             {
+@@ -410,7 +408,7 @@
+         }
+ 
+         fn clear_sources(&self, subscriber: &AnySubscriber) {
+-            self.write().or_poisoned().sources.clear_sources(subscriber);
++            self.write().expect("lock poisoned").sources.clear_sources(subscriber);
+         }
+     }
+ 
+--- a/src/effect/inner.rs
++++ b/src/effect/inner.rs
+@@ -5,7 +5,6 @@
+         ToAnySubscriber,
+     },
+ };
+-use or_poisoned::OrPoisoned;
+ use std::sync::{Arc, RwLock, Weak};
+ 
+ /// Handles internal subscription logic for effects.
+@@ -29,7 +28,7 @@
+     fn mark_subscribers_check(&self) {}
+ 
+     fn update_if_necessary(&self) -> bool {
+-        let mut guard = self.write().or_poisoned();
++        let mut guard = self.write().expect("lock poisoned");
+ 
+         if guard.dirty {
+             guard.dirty = false;
+@@ -46,11 +45,11 @@
+     }
+ 
+     fn mark_check(&self) {
+-        self.write().or_poisoned().observer.notify()
++        self.write().expect("lock poisoned").observer.notify()
+     }
+ 
+     fn mark_dirty(&self) {
+-        let mut lock = self.write().or_poisoned();
++        let mut lock = self.write().expect("lock poisoned");
+         lock.dirty = true;
+         lock.observer.notify()
+     }
+@@ -58,10 +57,10 @@
+ 
+ impl Subscriber for RwLock<EffectInner> {
+     fn add_source(&self, source: AnySource) {
+-        self.write().or_poisoned().sources.insert(source);
++        self.write().expect("lock poisoned").sources.insert(source);
+     }
+ 
+     fn clear_sources(&self, subscriber: &AnySubscriber) {
+-        self.write().or_poisoned().sources.clear_sources(subscriber);
++        self.write().expect("lock poisoned").sources.clear_sources(subscriber);
+     }
+ }
+--- a/src/effect/render_effect.rs
++++ b/src/effect/render_effect.rs
+@@ -8,7 +8,6 @@
+     owner::Owner,
+ };
+ use futures::StreamExt;
+-use or_poisoned::OrPoisoned;
+ #[cfg(feature = "subsecond")]
+ use std::sync::Mutex;
+ use std::{
+@@ -68,13 +67,13 @@
+                     let fun = Arc::downgrade(&fun);
+                     let wrapped = send_wrapper::SendWrapper::new(move || {
+                         fun.upgrade()
+-                            .map(|n| n.lock().or_poisoned().ptr_address())
++                            .map(|n| n.lock().expect("lock poisoned").ptr_address())
+                     });
+                     // it's not redundant, it's due to the SendWrapper deref
+                     #[allow(clippy::redundant_closure)]
+                     Box::new(move || wrapped())
+                 },
+-                move |prev| fun.lock().or_poisoned().call((prev,)),
++                move |prev| fun.lock().expect("lock poisoned").call((prev,)),
+             )
+         };
+ 
+@@ -99,13 +98,13 @@
+                     let fun = Arc::downgrade(&fun);
+                     let wrapped = send_wrapper::SendWrapper::new(move || {
+                         fun.upgrade()
+-                            .map(|n| n.lock().or_poisoned().ptr_address())
++                            .map(|n| n.lock().expect("lock poisoned").ptr_address())
+                     });
+                     // it's not redundant, it's due to the SendWrapper deref
+                     #[allow(clippy::redundant_closure)]
+                     Box::new(move || wrapped())
+                 },
+-                move |prev| fun.lock().or_poisoned().call((prev,)),
++                move |prev| fun.lock().expect("lock poisoned").call((prev,)),
+             )
+         };
+ 
+@@ -183,7 +182,7 @@
+                     Mutex<FxHashMap<AnySubscriber, (HotFnPtr, CurrentHotPtr)>>,
+                 > = LazyLock::new(|| {
+                     subsecond::register_handler(Arc::new(|| {
+-                        HOT_RELOAD_SUBSCRIBERS.lock().or_poisoned().retain(
++                        HOT_RELOAD_SUBSCRIBERS.lock().expect("lock poisoned").retain(
+                             |subscriber, (prev_ptr, hot_fn_ptr)| {
+                                 match hot_fn_ptr() {
+                                     None => false,
+@@ -210,12 +209,12 @@
+                 let initial_ptr = hot_fn_ptr().unwrap();
+                 HOT_RELOAD_SUBSCRIBERS
+                     .lock()
+-                    .or_poisoned()
++                    .expect("lock poisoned")
+                     .insert(subscriber.clone(), (initial_ptr, hot_fn_ptr));
+                 move |prev| fun.call((prev,))
+             };
+ 
+-            *value.write().or_poisoned() = Some(
++            *value.write().expect("lock poisoned") = Some(
+                 owner.with(|| subscriber.with_observer(|| fun(initial_value))),
+             );
+ 
+@@ -232,11 +231,11 @@
+                             subscriber.clear_sources(&subscriber);
+ 
+                             let old_value =
+-                                mem::take(&mut *value.write().or_poisoned());
++                                mem::take(&mut *value.write().expect("lock poisoned"));
+                             let new_value = owner.with_cleanup(|| {
+                                 subscriber.with_observer(|| fun(old_value))
+                             });
+-                            *value.write().or_poisoned() = Some(new_value);
++                            *value.write().expect("lock poisoned") = Some(new_value);
+                         }
+                     }
+                 }
+@@ -284,7 +283,7 @@
+             let initial = subscriber
+                 .with_observer(|| ScopedFuture::new(initial_value))
+                 .await;
+-            *value.write().or_poisoned() = Some(initial);
++            *value.write().expect("lock poisoned") = Some(initial);
+ 
+             any_spawner::Executor::spawn_local({
+                 let value = Arc::clone(&value);
+@@ -299,11 +298,11 @@
+                             subscriber.clear_sources(&subscriber);
+ 
+                             let old_value =
+-                                mem::take(&mut *value.write().or_poisoned());
++                                mem::take(&mut *value.write().expect("lock poisoned"));
+                             let new_value = owner.with_cleanup(|| {
+                                 subscriber.with_observer(|| fun(old_value))
+                             });
+-                            *value.write().or_poisoned() = Some(new_value);
++                            *value.write().expect("lock poisoned") = Some(new_value);
+                         }
+                     }
+                 }
+@@ -318,12 +317,12 @@
+         &self,
+         fun: impl FnOnce(&mut T) -> U,
+     ) -> Option<U> {
+-        self.value.write().or_poisoned().as_mut().map(fun)
++        self.value.write().expect("lock poisoned").as_mut().map(fun)
+     }
+ 
+     /// Takes the current value, replacing it with `None`.
+     pub fn take_value(&self) -> Option<T> {
+-        self.value.write().or_poisoned().take()
++        self.value.write().expect("lock poisoned").take()
+     }
+ }
+ 
+@@ -354,7 +353,7 @@
+ 
+             let initial_value = owner
+                 .with(|| inner.to_any_subscriber().with_observer(|| fun(None)));
+-            *value.write().or_poisoned() = Some(initial_value);
++            *value.write().expect("lock poisoned") = Some(initial_value);
+ 
+             crate::spawn({
+                 let value = Arc::clone(&value);
+@@ -370,11 +369,11 @@
+                             subscriber.clear_sources(&subscriber);
+ 
+                             let old_value =
+-                                mem::take(&mut *value.write().or_poisoned());
++                                mem::take(&mut *value.write().expect("lock poisoned"));
+                             let new_value = owner.with_cleanup(|| {
+                                 subscriber.with_observer(|| fun(old_value))
+                             });
+-                            *value.write().or_poisoned() = Some(new_value);
++                            *value.write().expect("lock poisoned") = Some(new_value);
+                         }
+                     }
+                 }
+--- a/src/owner.rs
++++ b/src/owner.rs
+@@ -2,7 +2,6 @@
+ 
+ #[cfg(feature = "hydration")]
+ use hydration_context::SharedContext;
+-use or_poisoned::OrPoisoned;
+ use rustc_hash::FxHashMap;
+ use std::{
+     any::{Any, TypeId},
+@@ -128,7 +127,7 @@
+         let mut curr_parent = self
+             .inner
+             .read()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .parent
+             .as_ref()
+             .and_then(|n| n.upgrade());
+@@ -136,7 +135,7 @@
+             ancestors.push(Arc::as_ptr(&parent) as usize);
+             curr_parent = parent
+                 .read()
+-                .or_poisoned()
++                .expect("lock poisoned")
+                 .parent
+                 .as_ref()
+                 .and_then(|n| n.upgrade());
+@@ -172,7 +171,7 @@
+                 arena: parent
+                     .as_ref()
+                     .and_then(|parent| parent.upgrade())
+-                    .map(|parent| parent.read().or_poisoned().arena.clone())
++                    .map(|parent| parent.read().expect("lock poisoned").arena.clone())
+                     .unwrap_or_default(),
+                 paused: false,
+             })),
+@@ -182,7 +181,7 @@
+         if let Some(parent) = parent.and_then(|n| n.upgrade()) {
+             parent
+                 .write()
+-                .or_poisoned()
++                .expect("lock poisoned")
+                 .children
+                 .push(Arc::downgrade(&this.inner));
+         }
+@@ -225,7 +224,7 @@
+     pub fn parent(&self) -> Option<Owner> {
+         self.inner
+             .read()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .parent
+             .as_ref()
+             .and_then(|p| p.upgrade())
+@@ -239,7 +238,7 @@
+     /// Creates a new `Owner` that is the child of the current `Owner`, if any.
+     pub fn child(&self) -> Self {
+         let parent = Some(Arc::downgrade(&self.inner));
+-        let mut inner = self.inner.write().or_poisoned();
++        let mut inner = self.inner.write().expect("lock poisoned");
+         #[cfg(feature = "sandboxed-arenas")]
+         let arena = inner.arena.clone();
+         let paused = inner.paused;
+@@ -265,7 +264,7 @@
+     pub fn set(&self) {
+         OWNER.with_borrow_mut(|owner| *owner = Some(self.downgrade()));
+         #[cfg(feature = "sandboxed-arenas")]
+-        Arena::set(&self.inner.read().or_poisoned().arena);
++        Arena::set(&self.inner.read().expect("lock poisoned").arena);
+     }
+ 
+     /// Runs the given function with this as the current `Owner`.
+@@ -274,7 +273,7 @@
+         fn inner_1(self_: &Owner) -> Option<WeakOwner> {
+             let prev = OWNER.with_borrow_mut(|o| o.replace(self_.downgrade()));
+             #[cfg(feature = "sandboxed-arenas")]
+-            Arena::set(&self_.inner.read().or_poisoned().arena);
++            Arena::set(&self_.inner.read().expect("lock poisoned").arena);
+             prev
+         }
+         let prev = inner_1(self);
+@@ -311,7 +310,7 @@
+     /// fill the same need as an "on unmount" function in other UI approaches, etc.
+     pub fn on_cleanup(fun: impl FnOnce() + Send + Sync + 'static) {
+         if let Some(owner) = Owner::current() {
+-            let mut inner = owner.inner.write().or_poisoned();
++            let mut inner = owner.inner.write().expect("lock poisoned");
+ 
+             #[cfg(feature = "sandboxed-arenas")]
+             let fun = {
+@@ -327,7 +326,7 @@
+     }
+ 
+     fn register(&self, node: NodeId) {
+-        self.inner.write().or_poisoned().nodes.push(node);
++        self.inner.write().expect("lock poisoned").nodes.push(node);
+     }
+ 
+     /// Returns the current `Owner`, if any.
+@@ -447,7 +446,7 @@
+         stack.push(Arc::downgrade(&self.inner));
+         while let Some(curr) = stack.pop() {
+             if let Some(curr) = curr.upgrade() {
+-                let mut curr = curr.write().or_poisoned();
++                let mut curr = curr.write().expect("lock poisoned");
+                 curr.paused = true;
+                 stack.extend(curr.children.iter().map(Weak::clone));
+             }
+@@ -456,7 +455,7 @@
+ 
+     /// Whether this owner has been paused by [`Owner::pause`].
+     pub fn paused(&self) -> bool {
+-        self.inner.read().or_poisoned().paused
++        self.inner.read().expect("lock poisoned").paused
+     }
+ 
+     /// Resumes side effects that have been paused by [`Owner::pause`].
+@@ -470,7 +469,7 @@
+         stack.push(Arc::downgrade(&self.inner));
+         while let Some(curr) = stack.pop() {
+             if let Some(curr) = curr.upgrade() {
+-                let mut curr = curr.write().or_poisoned();
++                let mut curr = curr.write().expect("lock poisoned");
+                 curr.paused = false;
+                 stack.extend(curr.children.iter().map(Weak::clone));
+             }
+@@ -539,7 +538,7 @@
+             });
+             #[cfg(feature = "sandboxed-arenas")]
+             {
+-                let mut arena = self.arena.write().or_poisoned();
++                let mut arena = self.arena.write().expect("lock poisoned");
+                 for node in nodes {
+                     nodes_to_drop.extend(arena.remove(node));
+                 }
+@@ -555,7 +554,7 @@
+ impl Cleanup for RwLock<OwnerInner> {
+     fn cleanup(&self) {
+         let (cleanups, nodes, children) = {
+-            let mut lock = self.write().or_poisoned();
++            let mut lock = self.write().expect("lock poisoned");
+             (
+                 mem::take(&mut lock.cleanups),
+                 mem::take(&mut lock.nodes),
+@@ -581,8 +580,8 @@
+             });
+             #[cfg(feature = "sandboxed-arenas")]
+             {
+-                let arena = self.read().or_poisoned().arena.clone();
+-                let mut arena = arena.write().or_poisoned();
++                let arena = self.read().expect("lock poisoned").arena.clone();
++                let mut arena = arena.write().expect("lock poisoned");
+                 for node in nodes {
+                     nodes_to_drop.extend(arena.remove(node));
+                 }
+--- a/src/owner/arena.rs
++++ b/src/owner/arena.rs
+@@ -1,4 +1,3 @@
+-use or_poisoned::OrPoisoned;
+ use slotmap::{new_key_type, SlotMap};
+ #[cfg(feature = "sandboxed-arenas")]
+ use std::cell::RefCell;
+@@ -45,7 +44,7 @@
+     pub fn with<U>(fun: impl FnOnce(&ArenaMap) -> U) -> U {
+         #[cfg(not(feature = "sandboxed-arenas"))]
+         {
+-            fun(&MAP.get_or_init(Default::default).read().or_poisoned())
++            fun(&MAP.get_or_init(Default::default).read().expect("lock poisoned"))
+         }
+         #[cfg(feature = "sandboxed-arenas")]
+         {
+@@ -63,7 +62,7 @@
+     pub fn try_with<U>(fun: impl FnOnce(&ArenaMap) -> U) -> Option<U> {
+         #[cfg(not(feature = "sandboxed-arenas"))]
+         {
+-            Some(fun(&MAP.get_or_init(Default::default).read().or_poisoned()))
++            Some(fun(&MAP.get_or_init(Default::default).read().expect("lock poisoned")))
+         }
+         #[cfg(feature = "sandboxed-arenas")]
+         {
+@@ -71,7 +70,7 @@
+                 arena
+                     .as_ref()
+                     .and_then(Weak::upgrade)
+-                    .map(|n| fun(&n.read().or_poisoned()))
++                    .map(|n| fun(&n.read().expect("lock poisoned")))
+             })
+         }
+     }
+@@ -80,7 +79,7 @@
+     pub fn with_mut<U>(fun: impl FnOnce(&mut ArenaMap) -> U) -> U {
+         #[cfg(not(feature = "sandboxed-arenas"))]
+         {
+-            fun(&mut MAP.get_or_init(Default::default).write().or_poisoned())
++            fun(&mut MAP.get_or_init(Default::default).write().expect("lock poisoned"))
+         }
+         #[cfg(feature = "sandboxed-arenas")]
+         {
+@@ -101,7 +100,7 @@
+             Some(fun(&mut MAP
+                 .get_or_init(Default::default)
+                 .write()
+-                .or_poisoned()))
++                .expect("lock poisoned")))
+         }
+         #[cfg(feature = "sandboxed-arenas")]
+         {
+@@ -109,7 +108,7 @@
+                 arena
+                     .as_ref()
+                     .and_then(Weak::upgrade)
+-                    .map(|n| fun(&mut n.write().or_poisoned()))
++                    .map(|n| fun(&mut n.write().expect("lock poisoned")))
+             })
+         }
+     }
+--- a/src/owner/context.rs
++++ b/src/owner/context.rs
+@@ -1,5 +1,4 @@
+ use crate::owner::Owner;
+-use or_poisoned::OrPoisoned;
+ use std::{
+     any::{Any, TypeId},
+     collections::VecDeque,
+@@ -9,7 +8,7 @@
+     fn provide_context<T: Send + Sync + 'static>(&self, value: T) {
+         self.inner
+             .write()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .contexts
+             .insert(value.type_id(), Box::new(value));
+     }
+@@ -20,14 +19,14 @@
+ 
+     fn take_context<T: 'static>(&self) -> Option<T> {
+         let ty = TypeId::of::<T>();
+-        let mut inner = self.inner.write().or_poisoned();
++        let mut inner = self.inner.write().expect("lock poisoned");
+         let contexts = &mut inner.contexts;
+         if let Some(context) = contexts.remove(&ty) {
+             context.downcast::<T>().ok().map(|n| *n)
+         } else {
+             let mut parent = inner.parent.as_ref().and_then(|p| p.upgrade());
+             while let Some(ref this_parent) = parent.clone() {
+-                let mut this_parent = this_parent.write().or_poisoned();
++                let mut this_parent = this_parent.write().expect("lock poisoned");
+                 let contexts = &mut this_parent.contexts;
+                 let value = contexts.remove(&ty);
+                 let downcast =
+@@ -48,14 +47,14 @@
+         cb: impl FnOnce(&T) -> R,
+     ) -> Option<R> {
+         let ty = TypeId::of::<T>();
+-        let inner = self.inner.read().or_poisoned();
++        let inner = self.inner.read().expect("lock poisoned");
+         let contexts = &inner.contexts;
+         let reference = if let Some(context) = contexts.get(&ty) {
+             context.downcast_ref::<T>()
+         } else {
+             let mut parent = inner.parent.as_ref().and_then(|p| p.upgrade());
+             while let Some(ref this_parent) = parent.clone() {
+-                let this_parent = this_parent.read().or_poisoned();
++                let this_parent = this_parent.read().expect("lock poisoned");
+                 let contexts = &this_parent.contexts;
+                 let value = contexts.get(&ty);
+                 let downcast =
+@@ -78,14 +77,14 @@
+         cb: impl FnOnce(&mut T) -> R,
+     ) -> Option<R> {
+         let ty = TypeId::of::<T>();
+-        let mut inner = self.inner.write().or_poisoned();
++        let mut inner = self.inner.write().expect("lock poisoned");
+         let contexts = &mut inner.contexts;
+         let reference = if let Some(context) = contexts.get_mut(&ty) {
+             context.downcast_mut::<T>()
+         } else {
+             let mut parent = inner.parent.as_ref().and_then(|p| p.upgrade());
+             while let Some(ref this_parent) = parent.clone() {
+-                let mut this_parent = this_parent.write().or_poisoned();
++                let mut this_parent = this_parent.write().expect("lock poisoned");
+                 let contexts = &mut this_parent.contexts;
+                 let value = contexts.get_mut(&ty);
+                 let downcast =
+@@ -111,14 +110,14 @@
+ 
+     fn find_context_in_children<T: Clone + 'static>(&self) -> Option<T> {
+         let ty = TypeId::of::<T>();
+-        let inner = self.inner.read().or_poisoned();
++        let inner = self.inner.read().expect("lock poisoned");
+         let mut to_search = VecDeque::new();
+         to_search.extend(inner.children.clone());
+         drop(inner);
+ 
+         while let Some(next) = to_search.pop_front() {
+             if let Some(child) = next.upgrade() {
+-                let child = child.read().or_poisoned();
++                let child = child.read().expect("lock poisoned");
+                 let contexts = &child.contexts;
+                 if let Some(context) = contexts.get(&ty) {
+                     return context.downcast_ref::<T>().cloned();
+--- a/src/signal/subscriber_traits.rs
++++ b/src/signal/subscriber_traits.rs
+@@ -16,7 +16,6 @@
+     traits::{DefinedAt, IsDisposed},
+     unwrap_signal,
+ };
+-use or_poisoned::OrPoisoned;
+ use std::{
+     borrow::Borrow,
+     sync::{Arc, RwLock, Weak},
+@@ -140,14 +139,14 @@
+ 
+ impl Source for RwLock<SubscriberSet> {
+     fn clear_subscribers(&self) {
+-        self.write().or_poisoned().take();
++        self.write().expect("lock poisoned").take();
+     }
+ 
+     fn add_subscriber(&self, subscriber: AnySubscriber) {
+-        self.write().or_poisoned().subscribe(subscriber)
++        self.write().expect("lock poisoned").subscribe(subscriber)
+     }
+ 
+     fn remove_subscriber(&self, subscriber: &AnySubscriber) {
+-        self.write().or_poisoned().unsubscribe(subscriber)
++        self.write().expect("lock poisoned").unsubscribe(subscriber)
+     }
+ }
+--- a/src/transition.rs
++++ b/src/transition.rs
+@@ -1,7 +1,6 @@
+ //! Utilities to wait for asynchronous primitives to resolve.
+ 
+ use futures::{channel::oneshot, future::join_all};
+-use or_poisoned::OrPoisoned;
+ use std::{
+     future::Future,
+     sync::{mpsc, OnceLock, RwLock},
+@@ -38,12 +37,12 @@
+         let global_transition = global_transition();
+         let inner = TransitionInner { tx };
+         let prev = Option::replace(
+-            &mut *global_transition.write().or_poisoned(),
++            &mut *global_transition.write().expect("lock poisoned"),
+             inner.clone(),
+         );
+         let value = action().await;
+         _ = std::mem::replace(
+-            &mut *global_transition.write().or_poisoned(),
++            &mut *global_transition.write().expect("lock poisoned"),
+             prev,
+         );
+         let mut pending = Vec::new();
+@@ -57,7 +56,7 @@
+     pub(crate) fn register(rx: oneshot::Receiver<()>) {
+         if let Some(tx) = global_transition()
+             .read()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .as_ref()
+             .map(|n| &n.tx)
+         {

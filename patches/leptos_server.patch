@@ -1,0 +1,93 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -56,7 +56,7 @@
+ version = "0.3.0"
+ 
+ [dependencies.base64]
+-version = "0.22"
++version = "0.23"
+ default-features = true
+ 
+ [dependencies.codee]
+@@ -75,9 +75,6 @@
+ version = "0.3"
+ optional = true
+ default-features = true
+-
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+ 
+ [dependencies.reactive_graph]
+ version = "0.2.15"
+--- a/src/once_resource.rs
++++ b/src/once_resource.rs
+@@ -16,7 +16,6 @@
+ };
+ use core::{fmt::Debug, marker::PhantomData};
+ use futures::{Future, FutureExt};
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     computed::{
+         suspense::SuspenseContext, AsyncDerivedReadyFuture, ScopedFuture,
+@@ -124,11 +123,11 @@
+             let trigger = trigger.clone();
+             reactive_graph::spawn(async move {
+                 let loaded = fut.await;
+-                *value.write().or_poisoned() = Some(loaded);
++                *value.write().expect("lock poisoned") = Some(loaded);
+                 // clear `loading` and take the workers under one lock, to prevent polling
+                 // from registering a waker that's never woken
+                 let pending_wakers = {
+-                    let mut wakers = wakers.write().or_poisoned();
++                    let mut wakers = wakers.write().expect("lock poisoned");
+                     loading.store(false, Ordering::Relaxed);
+                     mem::take(&mut *wakers)
+                 };
+@@ -164,7 +163,7 @@
+                     id,
+                     Box::pin(async move {
+                         ready_fut.await;
+-                        let value = value.read().or_poisoned();
++                        let value = value.read().expect("lock poisoned");
+                         let value = value.as_ref().unwrap();
+                         Ser::encode(value).unwrap().into_encoded_string()
+                     }),
+@@ -262,7 +261,7 @@
+ 
+     fn try_read_untracked(&self) -> Option<Self::Value> {
+         if let Some(suspense_context) = use_context::<SuspenseContext>() {
+-            if self.value.read().or_poisoned().is_none() {
++            if self.value.read().expect("lock poisoned").is_none() {
+                 let handle = suspense_context.task_id();
+                 let mut ready =
+                     Box::pin(SpecialNonReactiveFuture::new(self.ready()));
+@@ -275,7 +274,7 @@
+                         });
+                     }
+                 }
+-                self.suspenses.write().or_poisoned().push(suspense_context);
++                self.suspenses.write().expect("lock poisoned").push(suspense_context);
+             }
+         }
+         Plain::try_new(Arc::clone(&self.value)).map(ReadGuard::new)
+@@ -325,17 +324,17 @@
+         self.source.track();
+ 
+         if let Some(suspense_context) = use_context::<SuspenseContext>() {
+-            self.suspenses.write().or_poisoned().push(suspense_context);
++            self.suspenses.write().expect("lock poisoned").push(suspense_context);
+         }
+ 
+         // hold the `wakers` lock across the change in `loading`
+-        let mut wakers = self.wakers.write().or_poisoned();
++        let mut wakers = self.wakers.write().expect("lock poisoned");
+         if self.loading.load(Ordering::Relaxed) {
+             wakers.push(waker.clone());
+             Poll::Pending
+         } else {
+             Poll::Ready(
+-                self.value.read().or_poisoned().as_ref().unwrap().clone(),
++                self.value.read().expect("lock poisoned").as_ref().unwrap().clone(),
+             )
+         }
+     }

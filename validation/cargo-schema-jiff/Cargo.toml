@@ -1,0 +1,15 @@
+[package]
+name = "validate-cargo-schema-jiff"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "validate.rs"
+
+[dependencies]
+cargo-util-schemas = "0.15.0"
+jiff = "1"
+
+[patch.crates-io]
+cargo-util-schemas = { path = "cargo-util-schemas" }

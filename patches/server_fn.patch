@@ -1,0 +1,84 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -235,7 +235,7 @@
+ default-features = false
+ 
+ [dependencies.base64]
+-version = "0.22"
++version = "0.23"
+ default-features = true
+ 
+ [dependencies.bitcode]
+@@ -265,7 +265,7 @@
+ default-features = true
+ 
+ [dependencies.gloo-net]
+-version = "0.6"
++version = "0.8"
+ optional = true
+ default-features = true
+ 
+@@ -297,9 +297,6 @@
+ version = "3.1"
+ optional = true
+ default-features = true
+-
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+ 
+ [dependencies.pin-project-lite]
+ version = "0.2"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1008,7 +1008,6 @@
+     };
+     use axum::body::Body;
+     use http::{Method, Request, Response, StatusCode};
+-    use or_poisoned::OrPoisoned;
+     use std::future::Future;
+ 
+     static REGISTERED_SERVER_FUNCTIONS: LazyServerFnMap<
+@@ -1069,7 +1068,7 @@
+                 >,
+             > + 'static,
+     {
+-        REGISTERED_SERVER_FUNCTIONS.write().or_poisoned().insert(
++        REGISTERED_SERVER_FUNCTIONS.write().expect("lock poisoned").insert(
+             (T::PATH.into(), T::Protocol::METHOD),
+             ServerFnTraitObj::new::<T>(|req| Box::pin(T::run_on_server(req))),
+         );
+@@ -1120,7 +1119,7 @@
+         let key = (path.into(), method);
+         REGISTERED_SERVER_FUNCTIONS
+             .read()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .get(&key)
+             .map(|server_fn| {
+                 let middleware = (server_fn.middleware)();
+@@ -1143,7 +1142,6 @@
+     };
+     use actix_web::{web::Payload, HttpRequest, HttpResponse};
+     use http::Method;
+-    use or_poisoned::OrPoisoned;
+     #[doc(hidden)]
+     pub use send_wrapper::SendWrapper;
+     use std::future::Future;
+@@ -1190,7 +1188,7 @@
+                 >,
+             > + 'static,
+     {
+-        REGISTERED_SERVER_FUNCTIONS.write().or_poisoned().insert(
++        REGISTERED_SERVER_FUNCTIONS.write().expect("lock poisoned").insert(
+             (T::PATH.into(), T::Protocol::METHOD),
+             ServerFnTraitObj::new::<T>(|req| Box::pin(T::run_on_server(req))),
+         );
+@@ -1256,7 +1254,7 @@
+         };
+         REGISTERED_SERVER_FUNCTIONS
+             .read()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .get(&(path.into(), method))
+             .map(|server_fn| {
+                 let middleware = (server_fn.middleware)();

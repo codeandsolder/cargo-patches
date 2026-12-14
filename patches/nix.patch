@@ -1,0 +1,44 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -82,7 +82,7 @@
+ resource = []
+ sched = ["process"]
+ signal = ["process"]
+-socket = ["memoffset"]
++socket = []
+ syslog = []
+ term = []
+ time = []
+@@ -124,10 +124,6 @@
+ version = "0.2.186"
+ features = ["extra_traits"]
+ 
+-[dependencies.memoffset]
+-version = "0.9"
+-optional = true
+-
+ [dependencies.pin-project-lite]
+ version = "0.2"
+ optional = true
+--- a/src/sys/socket/addr.rs
++++ b/src/sys/socket/addr.rs
+@@ -20,7 +20,7 @@
+ use crate::sys::socket::addr::sys_control::SysControlAddr;
+ use crate::{NixPath, Result};
+ use cfg_if::cfg_if;
+-use memoffset::offset_of;
++use std::mem::offset_of;
+ use std::convert::TryInto;
+ use std::ffi::OsStr;
+ use std::hash::{Hash, Hasher};
+--- a/test/sys/test_ptrace.rs
++++ b/test/sys/test_ptrace.rs
+@@ -3,7 +3,7 @@
+     target_env = "gnu",
+     any(target_arch = "x86_64", target_arch = "x86")
+ ))]
+-use memoffset::offset_of;
++use std::mem::offset_of;
+ use nix::errno::Errno;
+ use nix::sys::ptrace;
+ #[cfg(linux_android)]

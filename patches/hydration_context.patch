@@ -1,0 +1,161 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -52,9 +52,6 @@
+ optional = true
+ default-features = true
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+ [dependencies.pin-project-lite]
+ version = "0.2"
+ default-features = true
+--- a/src/ssr.rs
++++ b/src/ssr.rs
+@@ -5,7 +5,6 @@
+     stream::{self, once},
+     Stream, StreamExt,
+ };
+-use or_poisoned::OrPoisoned;
+ use std::{
+     collections::HashSet,
+     fmt::{Debug, Write},
+@@ -66,8 +65,8 @@
+     /// WARNING: this will clear the internal buffers, it should only be called once.
+     /// A second call would return an empty `vec![]`.
+     pub async fn consume_buffers(&self) -> Vec<(SerializedDataId, String)> {
+-        let sync_data = mem::take(&mut *self.sync_buf.write().or_poisoned());
+-        let async_data = mem::take(&mut *self.async_buf.write().or_poisoned());
++        let sync_data = mem::take(&mut *self.sync_buf.write().expect("lock poisoned"));
++        let async_data = mem::take(&mut *self.async_buf.write().expect("lock poisoned"));
+ 
+         let mut all_data = Vec::new();
+         for resolved in sync_data {
+@@ -87,7 +86,7 @@
+             .field("id", &self.id)
+             .field("is_hydrating", &self.is_hydrating)
+             .field("sync_buf", &self.sync_buf)
+-            .field("async_buf", &self.async_buf.read().or_poisoned().len())
++            .field("async_buf", &self.async_buf.read().expect("lock poisoned").len())
+             .finish()
+     }
+ }
+@@ -108,7 +107,7 @@
+     }
+ 
+     fn write_async(&self, id: SerializedDataId, fut: PinnedFuture<String>) {
+-        self.async_buf.write().or_poisoned().push((id, fut))
++        self.async_buf.write().expect("lock poisoned").push((id, fut))
+     }
+ 
+     fn read_data(&self, _id: &SerializedDataId) -> Option<String> {
+@@ -130,7 +129,7 @@
+     fn errors(&self, boundary_id: &SerializedDataId) -> Vec<(ErrorId, Error)> {
+         self.errors
+             .read()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .iter()
+             .filter_map(|(boundary, id, error)| {
+                 if boundary == boundary_id {
+@@ -148,7 +147,7 @@
+         error_id: ErrorId,
+         error: Error,
+     ) {
+-        self.errors.write().or_poisoned().push((
++        self.errors.write().expect("lock poisoned").push((
+             error_boundary_id,
+             error_id,
+             error,
+@@ -156,19 +155,19 @@
+     }
+ 
+     fn take_errors(&self) -> Vec<(SerializedDataId, ErrorId, Error)> {
+-        mem::take(&mut *self.errors.write().or_poisoned())
++        mem::take(&mut *self.errors.write().expect("lock poisoned"))
+     }
+ 
+     fn seal_errors(&self, boundary_id: &SerializedDataId) {
+         self.sealed_error_boundaries
+             .write()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .insert(boundary_id.clone());
+     }
+ 
+     fn pending_data(&self) -> Option<PinnedStream<String>> {
+-        let sync_data = mem::take(&mut *self.sync_buf.write().or_poisoned());
+-        let async_data = self.async_buf.read().or_poisoned();
++        let sync_data = mem::take(&mut *self.sync_buf.write().expect("lock poisoned"));
++        let async_data = self.async_buf.read().expect("lock poisoned");
+ 
+         // 1) initial, synchronous setup chunk
+         let mut initial_chunk = String::new();
+@@ -181,7 +180,7 @@
+         initial_chunk.push_str("];");
+ 
+         initial_chunk.push_str("__SERIALIZED_ERRORS=[");
+-        for error in mem::take(&mut *self.errors.write().or_poisoned()) {
++        for error in mem::take(&mut *self.errors.write().expect("lock poisoned")) {
+             // Debug-format first to get a valid, quoted JS string literal
+             // (escaping `"`, `\`, control chars), then rewrite every remaining
+             // `<` to a single-backslash `<` JS unicode escape. Escaping
+@@ -221,7 +220,7 @@
+             .chain(once(async move {
+                 let mut script = String::new();
+                 script.push_str("__INCOMPLETE_CHUNKS=[");
+-                for chunk in mem::take(&mut *incomplete.lock().or_poisoned()) {
++                for chunk in mem::take(&mut *incomplete.lock().expect("lock poisoned")) {
+                     _ = write!(script, "{},", chunk.0);
+                 }
+                 script.push_str("];");
+@@ -237,11 +236,11 @@
+     fn hydration_complete(&self) {}
+ 
+     fn defer_stream(&self, wait_for: PinnedFuture<()>) {
+-        self.deferred.lock().or_poisoned().push(wait_for);
++        self.deferred.lock().expect("lock poisoned").push(wait_for);
+     }
+ 
+     fn await_deferred(&self) -> Option<PinnedFuture<()>> {
+-        let deferred = mem::take(&mut *self.deferred.lock().or_poisoned());
++        let deferred = mem::take(&mut *self.deferred.lock().expect("lock poisoned"));
+         if deferred.is_empty() {
+             None
+         } else {
+@@ -252,13 +251,13 @@
+     }
+ 
+     fn set_incomplete_chunk(&self, id: SerializedDataId) {
+-        self.incomplete.lock().or_poisoned().push(id);
++        self.incomplete.lock().expect("lock poisoned").push(id);
+     }
+ 
+     fn get_incomplete_chunk(&self, id: &SerializedDataId) -> bool {
+         self.incomplete
+             .lock()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .iter()
+             .any(|entry| entry == id)
+     }
+@@ -278,7 +277,7 @@
+         cx: &mut Context<'_>,
+     ) -> Poll<Option<Self::Item>> {
+         let mut resolved = String::new();
+-        let mut async_buf = self.async_buf.write().or_poisoned();
++        let mut async_buf = self.async_buf.write().expect("lock poisoned");
+         let data = mem::take(&mut *async_buf);
+         for (id, mut fut) in data {
+             match fut.as_mut().poll(cx) {
+@@ -296,8 +295,8 @@
+                 }
+             }
+         }
+-        let sealed = self.sealed_error_boundaries.read().or_poisoned();
+-        for error in mem::take(&mut *self.errors.write().or_poisoned()) {
++        let sealed = self.sealed_error_boundaries.read().expect("lock poisoned");
++        for error in mem::take(&mut *self.errors.write().expect("lock poisoned")) {
+             if !sealed.contains(&error.0) {
+                 // see the initial-chunk path: Debug-format, then single-
+                 // backslash-escape `<` so the JS parser decodes it back to `<`

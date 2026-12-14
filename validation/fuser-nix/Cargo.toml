@@ -9,3 +9,6 @@ path = "validate.rs"
 
 [dependencies]
 fuser = { path = "fuser", default-features = false }
+
+[patch.crates-io]
+nix = { path = "nix" }

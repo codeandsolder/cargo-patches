@@ -1,0 +1,14 @@
+[package]
+name = "validate-clang-runtime-loading"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "validate.rs"
+
+[dependencies]
+clang-sys = { version = "1.9.1", features = ["runtime", "clang_3_5"] }
+
+[patch.crates-io]
+clang-sys = { path = "clang-sys" }

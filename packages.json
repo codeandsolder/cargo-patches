@@ -334,6 +334,11 @@
       "name": "fuser",
       "version": "0.19.0",
       "patch": "patches/fuser.patch"
+    },
+    {
+      "name": "nix",
+      "version": "0.32.0",
+      "patch": "patches/nix.patch"
     }
   ],
   "tracing-attributes": [
@@ -367,6 +372,114 @@
       "name": "robust",
       "version": "1.2.0",
       "patch": "patches/robust.patch"
+    }
+  ],
+  "leptos-modernization": [
+    {
+      "name": "hydration_context",
+      "version": "0.3.2",
+      "patch": "patches/hydration_context.patch"
+    },
+    {
+      "name": "leptos",
+      "version": "0.8.23",
+      "patch": "patches/leptos.patch"
+    },
+    {
+      "name": "leptos_axum",
+      "version": "0.8.10",
+      "patch": "patches/leptos_axum.patch"
+    },
+    {
+      "name": "leptos_dom",
+      "version": "0.8.8",
+      "patch": "patches/leptos_dom.patch"
+    },
+    {
+      "name": "leptos_hot_reload",
+      "version": "0.8.7",
+      "patch": "patches/leptos_hot_reload.patch"
+    },
+    {
+      "name": "leptos_meta",
+      "version": "0.8.7",
+      "patch": "patches/leptos_meta.patch"
+    },
+    {
+      "name": "leptos_router",
+      "version": "0.8.17",
+      "patch": "patches/leptos_router.patch"
+    },
+    {
+      "name": "leptos_server",
+      "version": "0.8.8",
+      "patch": "patches/leptos_server.patch"
+    },
+    {
+      "name": "reactive_graph",
+      "version": "0.2.16",
+      "patch": "patches/reactive_graph.patch"
+    },
+    {
+      "name": "reactive_stores",
+      "version": "0.4.4",
+      "patch": "patches/reactive_stores.patch"
+    },
+    {
+      "name": "server_fn",
+      "version": "0.8.13",
+      "patch": "patches/server_fn.patch"
+    },
+    {
+      "name": "tachys",
+      "version": "0.2.19",
+      "patch": "patches/tachys.patch"
+    },
+    {
+      "name": "either_of",
+      "version": "0.1.9",
+      "patch": "patches/either_of.patch"
+    },
+    {
+      "name": "leptos_macro",
+      "version": "0.8.20",
+      "patch": "patches/leptos_macro.patch"
+    },
+    {
+      "name": "wasm_split_macros",
+      "version": "0.2.2",
+      "patch": "patches/wasm_split_macros.patch"
+    },
+    {
+      "name": "config",
+      "version": "0.15.27",
+      "patch": "patches/config.patch"
+    }
+  ],
+  "cargo-schema-jiff": [
+    {
+      "name": "cargo-util-schemas",
+      "version": "0.15.0",
+      "patch": "patches/cargo-util-schemas.patch"
+    }
+  ],
+  "cpu-discovery-deps": [
+    {
+      "name": "archspec",
+      "version": "0.2.0",
+      "patch": "patches/archspec.patch"
+    },
+    {
+      "name": "sysctl",
+      "version": "0.5.5",
+      "patch": "patches/sysctl.patch"
+    }
+  ],
+  "clang-runtime-loading": [
+    {
+      "name": "clang-sys",
+      "version": "1.9.1",
+      "patch": "patches/clang-sys.patch"
     }
   ]
 }

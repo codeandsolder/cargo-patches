@@ -1,0 +1,42 @@
+[package]
+name = "validate-leptos-modernization"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "validate.rs"
+
+[features]
+default = ["ssr"]
+ssr = ["leptos/ssr", "dep:leptos_axum"]
+hydrate = ["leptos/hydrate"]
+
+[dependencies]
+leptos = { version = "0.8.23", default-features = false, features = ["nonce"] }
+leptos_axum = { version = "0.8.10", optional = true, default-features = false }
+leptos_meta = "0.8.7"
+leptos_router = "0.8.17"
+reactive_stores = "0.4.4"
+config = { version = "0.15.27", default-features = false, features = ["convert-case", "toml"] }
+base64 = "0.23"
+wasm_split_macros = "0.2.2"
+sha2 = "0.11"
+
+[patch.crates-io]
+hydration_context = { path = "hydration_context" }
+leptos = { path = "leptos" }
+leptos_axum = { path = "leptos_axum" }
+leptos_dom = { path = "leptos_dom" }
+leptos_hot_reload = { path = "leptos_hot_reload" }
+leptos_meta = { path = "leptos_meta" }
+leptos_router = { path = "leptos_router" }
+leptos_server = { path = "leptos_server" }
+reactive_graph = { path = "reactive_graph" }
+reactive_stores = { path = "reactive_stores" }
+server_fn = { path = "server_fn" }
+tachys = { path = "tachys" }
+either_of = { path = "either_of" }
+leptos_macro = { path = "leptos_macro" }
+wasm_split_macros = { path = "wasm_split_macros" }
+config = { path = "config" }
