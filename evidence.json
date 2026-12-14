@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "source": "8a058d627a2c2f34b01e27fb164d8fd402281f62",
+  "source": "f6a195b962ecc547889be71c0f2bce0f088e4389",
   "families": {
     "atomic-write-file-nix": {
       "key": "c623ccea7a0b625a5149254c3d724f9fe191c231aa03ae43ac53f27d932b5240",
@@ -18,9 +18,17 @@
       "key": "2cde23378ea90e8808c71a6b022a3e0e2d410ef6b520d7cb868b54bb30156e25",
       "commit": "b9ec5453c8c68c4219ccd10d4bc2bb9615447515"
     },
+    "cargo-schema-jiff": {
+      "key": "26048ecb8d1366a24ef954adfc7b96f706ccd47eeace7f9a8758e8967033ebfc",
+      "commit": "b421b6cb1ce29080ab1df3c5921158d22f9050e7"
+    },
     "cgmath-soundness": {
       "key": "f8f8ba9256ca50a2b20b4f49917a5216bb8517bb1299603bc8226528719877f2",
       "commit": "79d045dfcb99841337a977de06582d75fd872176"
+    },
+    "clang-runtime-loading": {
+      "key": "7c8a18ef000a6e23a94d7d1934c8722255cc36d5914c15d8b5aad491399dc563",
+      "commit": "9fe04dd1c4edd3712927a509ba62ab4322b601cf"
     },
     "compression-backend": {
       "key": "5dae637a64e631b3a54357e5136cfeb8d6a5e477e53c9fa1f3d3245d53974521",
@@ -30,13 +38,17 @@
       "key": "1190c05fe4819755222a416d10e52a45feafb6a38dfec6b7ff8b8661a933b148",
       "commit": "0a1fa9285742f1c26f97c66ea837d0d1ed2aa14d"
     },
+    "cpu-discovery-deps": {
+      "key": "60aa09da47f8b43e9d2e1139dd361cf1730b4d9d469c3d788f2dac0c4bd78620",
+      "commit": "370356f1fbbde49e339737285679cf77621554a4"
+    },
     "diskann": {
       "key": "7c1c46e3f1e537cf7639c4af57cca98aa0c3cc88d42b32820633fea89f7d2283",
       "commit": "7f50fe384745f7774426be2c85aba863d338fea9"
     },
     "fuser-nix": {
-      "key": "f0003b5a93b48af2f88c597e6510abfb292da0bf902d8805337fb42fb3e7aba5",
-      "commit": "da4c375b939544790bc3d9766430312d9ddc0660"
+      "key": "42bf0748d878a73a5c8691da3bdd9d32f17d542cc9784891c0c939322ab36060",
+      "commit": "a52e93e9e896389787c63e1290a23f5ccaa7c959"
     },
     "hashbrown-017": {
       "key": "fb8d0a550e9986273e95b479b42bc1300d315644a4b2b368c26e73f9e1bc9bbd",
@@ -61,6 +73,10 @@
     "ksp-math": {
       "key": "e8b23597598c3b63068c8f45b5c15c92ccf4eec96dba01063fb5a8063fdd6c01",
       "commit": "aea660b9e24787fd81bcd8587c6bbc709a7900f7"
+    },
+    "leptos-modernization": {
+      "key": "aa426f1bcd29f59bcde0d08aae0ab8a439161b9b59377a109c2d23060672519a",
+      "commit": "384076aed65962c3973aa339a07b8a99d62c8a94"
     },
     "oar-image-features": {
       "key": "e92132d67bf50d3d8234f01377ca735779d09e25c7c2961b684b2eec9c9e2527",
