@@ -481,5 +481,22 @@
       "version": "1.9.1",
       "patch": "patches/clang-sys.patch"
     }
+  ],
+  "syn3-native-derives": [
+    {
+      "name": "prost-derive",
+      "version": "0.14.6",
+      "patch": "patches/prost-derive.patch"
+    },
+    {
+      "name": "num_enum_derive",
+      "version": "0.7.6",
+      "patch": "patches/num_enum_derive.patch"
+    },
+    {
+      "name": "zerocopy-derive",
+      "version": "0.8.66",
+      "patch": "patches/zerocopy-derive.patch"
+    }
   ]
 }

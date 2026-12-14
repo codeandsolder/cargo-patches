@@ -1,0 +1,41 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -205,7 +205,7 @@
+ version = "1.0.40"
+ 
+ [dependencies.syn]
+-version = "2.0.46"
++version = "3"
+ features = ["full"]
+ 
+ [dev-dependencies.dissimilar]
+@@ -221,7 +221,7 @@
+ version = "1.1"
+ 
+ [dev-dependencies.syn]
+-version = "2.0.46"
++version = "3"
+ features = ["visit"]
+ 
+ [lints.rust.unexpected_cfgs]
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -38,14 +38,14 @@
+ [dependencies]
+ proc-macro2 = "1.0.1"
+ quote = "1.0.40"
+-syn = { version = "2.0.46", features = ["full"] }
++syn = { version = "3", features = ["full"] }
+ 
+ [dev-dependencies]
+ dissimilar = "1.0.9"
+ prettyplease = "0.2.17"
+ rustversion = "1.0"
+ static_assertions = "1.1"
+-syn = { version = "2.0.46", features = ["visit"] }
++syn = { version = "3", features = ["visit"] }
+ testutil = { path = "../testutil" }
+ # We import as `zerocopy-renamed` so that we can refer to the crate as
+ # `zerocopy-renamed` in the generated code, which allows us to test that the
