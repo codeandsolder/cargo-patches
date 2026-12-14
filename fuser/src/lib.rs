@@ -618,7 +618,11 @@ impl KernelConfig {
     }
 
     fn max_pages(&self) -> u16 {
-        ((max(self.max_write, self.max_readahead) - 1) / page_size::get() as u32) as u16 + 1
+        let page_size = nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE)
+            .expect("query system page size")
+            .expect("system page size is defined");
+        let page_size = u32::try_from(page_size).expect("system page size fits u32");
+        ((max(self.max_write, self.max_readahead) - 1) / page_size) as u16 + 1
     }
 }
 

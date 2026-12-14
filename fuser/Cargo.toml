@@ -120,6 +120,7 @@ version = "2.7.2"
 [dependencies.nix]
 version = "0.32.0"
 features = [
+    "feature",
     "fs",
     "user",
     "poll",
@@ -132,9 +133,6 @@ features = [
 
 [dependencies.num_enum]
 version = "0.7.5"
-
-[dependencies.page_size]
-version = "0.6.0"
 
 [dependencies.parking_lot]
 version = "0.12"
