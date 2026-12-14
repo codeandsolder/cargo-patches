@@ -10,3 +10,13 @@
  [target."cfg(any(target_os = \"android\", target_os = \"linux\"))".dependencies.walkdir]
 -version = "^2.2.8"
 +version = "3"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -43,6 +43,7 @@
+ #[macro_use]
+ extern crate bitflags;
+ extern crate byteorder;
++extern crate core;
+ extern crate enum_as_inner;
+ extern crate libc;
+ extern crate thiserror;
