@@ -1,0 +1,17 @@
+{
+  "family": "cpu-discovery-deps",
+  "packages": [
+    {
+      "name": "archspec",
+      "version": "0.2.0",
+      "checksum": "3ea6ba19ec651dfd93c3d00cf86048feca2eeab57e8e7cc218e053fe5d08fb33",
+      "patch": "patches/archspec.patch"
+    },
+    {
+      "name": "sysctl",
+      "version": "0.5.5",
+      "checksum": "ec7dddc5f0fee506baf8b9fdb989e242f17e4b11c61dfbb0635b705217199eea",
+      "patch": "patches/sysctl.patch"
+    }
+  ]
+}
