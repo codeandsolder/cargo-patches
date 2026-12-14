@@ -1,0 +1,18 @@
+[package]
+name = "validate-syn3-native-derives"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "validate.rs"
+
+[dependencies]
+prost = "0.14.6"
+num_enum = "0.7.6"
+zerocopy = { version = "0.8.66", features = ["derive"] }
+
+[patch.crates-io]
+prost-derive = { path = "prost-derive" }
+num_enum_derive = { path = "num_enum_derive" }
+zerocopy-derive = { path = "zerocopy-derive" }
