@@ -1,0 +1,99 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -44,14 +44,11 @@
+ default-features = true
+ 
+ [dependencies.itertools]
+-version = "0.14"
++version = "0.15"
+ default-features = true
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+-[dependencies.paste]
+-version = "1.0"
++[dependencies.pastey]
++version = "0.2"
+ default-features = true
+ 
+ [dependencies.reactive_graph]
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -239,7 +239,6 @@
+ //! field in the signal inner `Arc<RwLock<_>>`, and tracks the trigger that corresponds with its
+ //! path; calling `.write()` returns a writeable guard, and notifies that same trigger.
+ 
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     owner::{ArenaItem, LocalStorage, Storage, SyncStorage},
+     signal::{
+@@ -500,10 +499,10 @@
+         // itself calls `with_field_keys` and would attempt to acquire the
+         // same write lock — aborting in single-threaded environments and
+         // deadlocking in multi-threaded ones.
+-        let needs_init = !self.0.read().or_poisoned().contains_key(&path);
++        let needs_init = !self.0.read().expect("lock poisoned").contains_key(&path);
+         let mut initial = needs_init.then(initialize);
+ 
+-        let mut guard = self.0.write().or_poisoned();
++        let mut guard = self.0.write().expect("lock poisoned");
+         let entry = guard.entry(path.clone()).or_insert_with(|| {
+             Box::new(FieldKeys::new(initial.take().unwrap_or_default()))
+         });
+@@ -514,7 +513,7 @@
+             for (idx, segment) in new_keys {
+                 self.1
+                     .write()
+-                    .or_poisoned()
++                    .expect("lock poisoned")
+                     .insert((path.clone(), idx), segment);
+             }
+         }
+@@ -522,14 +521,14 @@
+     }
+ 
+     fn contains_key(&self, key: &StorePath) -> bool {
+-        self.0.read().or_poisoned().contains_key(key)
++        self.0.read().expect("lock poisoned").contains_key(key)
+     }
+ 
+     fn get_key_for_index(
+         &self,
+         key: &(StorePath, usize),
+     ) -> Option<StorePathSegment> {
+-        self.1.read().or_poisoned().get(key).copied()
++        self.1.read().expect("lock poisoned").get(key).copied()
+     }
+ }
+ 
+--- a/src/patch.rs
++++ b/src/patch.rs
+@@ -591,7 +591,7 @@
+                 let mut new_path = path.to_owned();
+                 new_path.push(0);
+ 
+-                paste::paste! {
++                pastey::paste! {
+                     #[allow(non_snake_case)]
+                     let ($($ty,)*) = self;
+                     let ($([<new_ $ty:lower>],)*) = new;
+--- a/src/store_field.rs
++++ b/src/store_field.rs
+@@ -2,7 +2,6 @@
+     path::{StorePath, StorePathSegment},
+     ArcStore, KeyMap, Store, StoreFieldTrigger,
+ };
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     owner::Storage,
+     signal::{
+@@ -132,7 +131,7 @@
+     #[track_caller]
+     fn get_trigger(&self, path: StorePath) -> StoreFieldTrigger {
+         let triggers = &self.signals;
+-        let trigger = triggers.write().or_poisoned().get_or_insert(path);
++        let trigger = triggers.write().expect("lock poisoned").get_or_insert(path);
+         trigger
+     }
+ 

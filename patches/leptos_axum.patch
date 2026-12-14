@@ -1,0 +1,96 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -96,9 +96,6 @@
+ version = "0.8.14"
+ features = ["ssr"]
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+ [dependencies.server_fn]
+ version = "0.8.13"
+ features = ["axum-no-default"]
+@@ -116,7 +113,7 @@
+ default-features = true
+ 
+ [dependencies.tower-http]
+-version = "0.6"
++version = "0.7"
+ default-features = true
+ 
+ [dependencies.tracing]
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -67,7 +67,6 @@
+     static_routes::RegenerationFn, ExpandOptionals, PathSegment, RouteList,
+     RouteListing, SsrMode,
+ };
+-use or_poisoned::OrPoisoned;
+ use server_fn::{error::ServerFnErrorErr, redirect::REDIRECT_HEADER};
+ #[cfg(feature = "default")]
+ use std::sync::LazyLock;
+@@ -135,24 +134,24 @@
+ impl ResponseOptions {
+     /// A simpler way to overwrite the contents of `ResponseOptions` with a new `ResponseParts`.
+     pub fn overwrite(&self, parts: ResponseParts) {
+-        let mut writable = self.0.write().or_poisoned();
++        let mut writable = self.0.write().expect("lock poisoned");
+         *writable = parts
+     }
+     /// Set the status of the returned Response.
+     pub fn set_status(&self, status: StatusCode) {
+-        let mut writeable = self.0.write().or_poisoned();
++        let mut writeable = self.0.write().expect("lock poisoned");
+         let res_parts = &mut *writeable;
+         res_parts.status = Some(status);
+     }
+     /// Insert a header, overwriting any previous value with the same key.
+     pub fn insert_header(&self, key: HeaderName, value: HeaderValue) {
+-        let mut writeable = self.0.write().or_poisoned();
++        let mut writeable = self.0.write().expect("lock poisoned");
+         let res_parts = &mut *writeable;
+         res_parts.headers.insert(key, value);
+     }
+     /// Append a header, leaving any header with the same key intact.
+     pub fn append_header(&self, key: HeaderName, value: HeaderValue) {
+-        let mut writeable = self.0.write().or_poisoned();
++        let mut writeable = self.0.write().expect("lock poisoned");
+         let res_parts = &mut *writeable;
+         res_parts.headers.append(key, value);
+     }
+@@ -175,7 +174,7 @@
+     }
+ 
+     fn extend_response(&mut self, res_options: &Self::ResponseOptions) {
+-        let mut res_options = res_options.0.write().or_poisoned();
++        let mut res_options = res_options.0.write().expect("lock poisoned");
+         if let Some(status) = res_options.status {
+             *self.0.status_mut() = status;
+         }
+@@ -1538,7 +1537,7 @@
+ #[cfg(feature = "default")]
+ fn was_404(owner: &Owner) -> bool {
+     let resp = owner.with(|| expect_context::<ResponseOptions>());
+-    let status = resp.0.read().or_poisoned().status;
++    let status = resp.0.read().expect("lock poisoned").status;
+ 
+     if let Some(status) = status {
+         return status == StatusCode::NOT_FOUND;
+@@ -1570,7 +1569,7 @@
+     if let Some(options) = response_options {
+         STATIC_HEADERS
+             .write()
+-            .or_poisoned()
++            .expect("lock poisoned")
+             .insert(path.to_string(), options);
+     }
+ 
+@@ -1649,7 +1648,7 @@
+                 (owner.with(use_context::<ResponseOptions>), html)
+             } else {
+                 let headers =
+-                    STATIC_HEADERS.read().or_poisoned().get(orig_path).cloned();
++                    STATIC_HEADERS.read().expect("lock poisoned").get(orig_path).cloned();
+                 (headers, None)
+             };
+ 

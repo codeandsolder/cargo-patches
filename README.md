@@ -214,3 +214,20 @@ scratch are initialized only if the final subtraction-tail correction is
 needed. Final expansion buffer swaps exchange borrows, not arrays. The
 family gate runs the upstream geometric fixture suite and exact square
 circumcircle perturbations across a wide exponent range, including no_std.
+
+## Dashboard and native dependency consolidation
+
+The \`leptos-modernization\` family keeps the dashboard's published Leptos/Tachys
+identities while replacing the obsolete paste, poison-result and drain-filter
+helpers with maintained macros or standard-library operations. Poisoned locks
+still panic, and keyed-list compaction retains only occupied children. The
+family aligns the actual Base64, RNG, SHA-2, iterator, HTTP, directory-walking,
+configuration-case and browser-network dependency owners; qualification covers
+server rendering, nonce encoding, configuration keys, WASM split identity and
+hydration compilation. \`cargo-schema-jiff\` retains Cargo's manifest/profile
+schema and registry timestamp behavior on Jiff 1. \`cpu-discovery-deps\` aligns
+Archspec's iterator and Sysctl's error/traversal dependencies.
+\`clang-runtime-loading\` uses the common Libloading generation and exercises
+actual Clang library loading. The existing \`fuser-nix\` family also replaces
+Nix's field-offset helper and Fuser's standalone page-size crate with standard
+Rust and its existing Unix syscall dependency.

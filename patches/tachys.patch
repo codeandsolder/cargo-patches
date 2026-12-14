@@ -1,0 +1,260 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -91,10 +91,6 @@
+ [dependencies.const_str_slice_concat]
+ version = "0.1"
+ 
+-[dependencies.drain_filter_polyfill]
+-version = "0.1"
+-default-features = true
+-
+ [dependencies.either_of]
+ version = "0.1.9"
+ 
+@@ -115,7 +111,7 @@
+ default-features = true
+ 
+ [dependencies.itertools]
+-version = "0.14"
++version = "0.15"
+ default-features = true
+ 
+ [dependencies.js-sys]
+@@ -129,11 +125,8 @@
+ version = "0.2.1"
+ optional = true
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+-[dependencies.paste]
+-version = "1.0"
++[dependencies.pastey]
++version = "0.2"
+ default-features = true
+ 
+ [dependencies.reactive_graph]
+--- a/src/html/attribute/global.rs
++++ b/src/html/attribute/global.rs
+@@ -360,7 +360,7 @@
+ 
+ macro_rules! on_definitions {
+ 	($(#[$meta:meta] $key:ident $html:literal),* $(,)?) => {
+-        paste::paste! {
++        pastey::paste! {
+             $(
+                 #[doc = concat!("Adds the HTML `", $html, "` attribute to the element.\n\n**Note**: This is the HTML attribute, which takes a JavaScript string, not an `on:` listener that takes application logic written in Rust.")]
+                 #[track_caller]
+--- a/src/html/attribute/key.rs
++++ b/src/html/attribute/key.rs
+@@ -9,7 +9,7 @@
+ 
+ macro_rules! attributes {
+ 	($(#[$meta:meta] $key:ident $html:literal),* $(,)?) => {
+-        paste::paste! {
++        pastey::paste! {
+             $(
+                 #[$meta]
+                 #[track_caller]
+--- a/src/html/attribute/mod.rs
++++ b/src/html/attribute/mod.rs
+@@ -339,7 +339,7 @@
+             }
+ 
+             fn rebuild(self, state: &mut Self::State) {
+-                paste::paste! {
++                pastey::paste! {
+                     let ([<$first:lower>], $([<$ty:lower>],)*) = self;
+                     let ([<view_ $first:lower>], $([<view_ $ty:lower>],)*) = state;
+                     [<$first:lower>].rebuild([<view_ $first:lower>]);
+@@ -456,7 +456,7 @@
+             }
+ 
+             fn rebuild(self, state: &mut Self::State) {
+-                paste::paste! {
++                pastey::paste! {
+                     let ([<$first:lower>], $([<$ty:lower>],)*) = self;
+                     let ([<view_ $first:lower>], $([<view_ $ty:lower>],)*) = state;
+                     [<$first:lower>].rebuild([<view_ $first:lower>]);
+--- a/src/html/element/elements.rs
++++ b/src/html/element/elements.rs
+@@ -16,7 +16,7 @@
+         [$($attr:ty),*]
+         $escape:literal
+     ) => {
+-        paste::paste! {
++        pastey::paste! {
+             #[$meta]
+             #[track_caller]
+             pub fn $tag() -> HtmlElement<$struct_name, (), ()>
+@@ -102,7 +102,7 @@
+       ),*
+       $(,)?
+     ) => {
+-        paste::paste! {
++        pastey::paste! {
+             $(html_element_inner! {
+                 #[$meta]
+                 $tag
+@@ -122,7 +122,7 @@
+       ),*
+       $(,)?
+     ) => {
+-        paste::paste! {
++        pastey::paste! {
+             $(
+                 #[$meta]
+                 #[track_caller]
+--- a/src/html/event.rs
++++ b/src/html/event.rs
+@@ -530,7 +530,7 @@
+     $( #[$does_not_bubble:ident] )?
+     $( $event:ident )+ : $web_event:ident
+   ),* $(,)?} => {
+-    ::paste::paste! {
++    ::pastey::paste! {
+       $(
+         #[doc = "The `" [< $($event)+ >] "` event, which receives [" $web_event "](web_sys::" $web_event ") as its argument."]
+         #[derive(Copy, Clone, Debug)]
+--- a/src/mathml/mod.rs
++++ b/src/mathml/mod.rs
+@@ -9,7 +9,7 @@
+ 
+ macro_rules! mathml_global {
+ 	($tag:ty, $attr:ty) => {
+-		paste::paste! {
++		pastey::paste! {
+             /// A MathML attribute.
+ 			pub fn $attr<V>(self, value: V) -> HtmlElement <
+ 				[<$tag:camel>],
+@@ -42,7 +42,7 @@
+ 
+ macro_rules! mathml_elements {
+ 	($($tag:ident  [$($attr:ty),*]),* $(,)?) => {
+-        paste::paste! {
++        pastey::paste! {
+             $(
+                 // `tag()` function
+                 /// A MathML element.
+--- a/src/reactive_graph/suspense.rs
++++ b/src/reactive_graph/suspense.rs
+@@ -12,7 +12,6 @@
+     future::{AbortHandle, Abortable},
+     select, FutureExt,
+ };
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     computed::{
+         suspense::{LocalResourceNotifier, SuspenseContext},
+@@ -71,7 +70,7 @@
+     pub fn forward(&self) {
+         if let Some(to) = &self.inner.outer_subscriber {
+             let sources =
+-                mem::take(&mut *self.inner.sources.lock().or_poisoned());
++                mem::take(&mut *self.inner.sources.lock().expect("lock poisoned"));
+             for source in sources {
+                 source.add_subscriber(to.clone());
+                 to.add_source(source);
+@@ -94,11 +93,11 @@
+ 
+ impl Subscriber for SuspendSubscriberInner {
+     fn add_source(&self, source: AnySource) {
+-        self.sources.lock().or_poisoned().push(source);
++        self.sources.lock().expect("lock poisoned").push(source);
+     }
+ 
+     fn clear_sources(&self, subscriber: &AnySubscriber) {
+-        for source in mem::take(&mut *self.sources.lock().or_poisoned()) {
++        for source in mem::take(&mut *self.sources.lock().expect("lock poisoned")) {
+             source.remove_subscriber(subscriber);
+         }
+     }
+--- a/src/svg/mod.rs
++++ b/src/svg/mod.rs
+@@ -15,7 +15,7 @@
+ 
+ macro_rules! svg_elements {
+ 	($($tag:ident  [$($attr:ty),*]),* $(,)?) => {
+-        paste::paste! {
++        pastey::paste! {
+             $(
+                 /// An SVG element.
+                 // `tag()` function
+--- a/src/view/either.rs
++++ b/src/view/either.rs
+@@ -770,7 +770,7 @@
+ 
+ macro_rules! tuples {
+     ($num:literal => $($ty:ident),*) => {
+-        paste::paste! {
++        pastey::paste! {
+             #[doc = concat!("Retained view state for ", stringify!([<EitherOf $num>]), ".")]
+             pub struct [<EitherOf $num State>]<$($ty,)*>
+             where
+--- a/src/view/keyed.rs
++++ b/src/view/keyed.rs
+@@ -8,7 +8,6 @@
+     renderer::{CastFrom, Rndr},
+     ssr::StreamBuilder,
+ };
+-use drain_filter_polyfill::VecExt as VecDrainFilterExt;
+ use indexmap::IndexSet;
+ use rustc_hash::FxHasher;
+ use std::hash::{BuildHasherDefault, Hash};
+@@ -783,8 +782,7 @@
+         children[at] = Some((set_index, item));
+     }
+ 
+-    #[allow(unstable_name_collisions)]
+-    children.drain_filter(|c| c.is_none());
++    children.retain(Option::is_some);
+ }
+ 
+ fn unpack_moves(diff: &Diff) -> (Vec<DiffOpMove>, Vec<DiffOpAdd>) {
+--- a/src/view/mod.rs
++++ b/src/view/mod.rs
+@@ -3,7 +3,6 @@
+     html::attribute::any_attribute::AnyAttribute, hydration::Cursor,
+     ssr::StreamBuilder,
+ };
+-use or_poisoned::OrPoisoned;
+ use std::{
+     cell::RefCell,
+     future::Future,
+@@ -494,12 +493,12 @@
+ 
+     /// Sets the current position.
+     pub fn set(&self, position: Position) {
+-        *self.0.write().or_poisoned() = position;
++        *self.0.write().expect("lock poisoned") = position;
+     }
+ 
+     /// Gets the current position.
+     pub fn get(&self) -> Position {
+-        *self.0.read().or_poisoned()
++        *self.0.read().expect("lock poisoned")
+     }
+ 
+     /// Creates a new [`PositionState`], which starts with the same [`Position`], but no longer
+--- a/src/view/primitives.rs
++++ b/src/view/primitives.rs
+@@ -20,7 +20,7 @@
+ macro_rules! render_primitive {
+   ($escape:literal; $($child_type:ty),* $(,)?) => {
+     $(
+-		paste::paste! {
++		pastey::paste! {
+ 			pub struct [<$child_type:camel State>](crate::renderer::types::Text, $child_type);
+ 
+ 			impl Mountable for [<$child_type:camel State>] {
+--- a/src/view/tuples.rs
++++ b/src/view/tuples.rs
+@@ -258,7 +258,7 @@
+ 			}
+ 
+ 			fn rebuild(self, state: &mut Self::State) {
+-				paste::paste! {
++				pastey::paste! {
+ 					let ([<$first:lower>], $([<$ty:lower>],)*) = self;
+ 					let ([<view_ $first:lower>], $([<view_ $ty:lower>],)*) = state;
+ 					[<$first:lower>].rebuild([<view_ $first:lower>]);

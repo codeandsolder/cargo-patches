@@ -1,0 +1,150 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -57,7 +57,7 @@
+ default-features = true
+ 
+ [dependencies.gloo-net]
+-version = "0.6"
++version = "0.8"
+ default-features = true
+ 
+ [dependencies.js-sys]
+@@ -69,9 +69,6 @@
+ 
+ [dependencies.leptos_router_macro]
+ version = "=0.8.7"
+-
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+ 
+ [dependencies.percent-encoding]
+ version = "2.3"
+--- a/src/location/history.rs
++++ b/src/location/history.rs
+@@ -4,7 +4,6 @@
+ use futures::channel::oneshot;
+ use js_sys::{try_iter, Array, JsString};
+ use leptos::{ev, prelude::*};
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     signal::ArcRwSignal,
+     traits::{ReadUntracked, Set},
+@@ -133,7 +132,7 @@
+                 let pending = Arc::clone(&pending);
+                 let (tx, rx) = oneshot::channel::<()>();
+                 if !same_path {
+-                    *pending.lock().or_poisoned() = Some(tx);
++                    *pending.lock().expect("lock poisoned") = Some(tx);
+                 }
+                 let url = url.clone();
+                 let this = this.clone();
+@@ -206,7 +205,7 @@
+     }
+ 
+     fn ready_to_complete(&self) {
+-        if let Some(tx) = self.pending_navigation.lock().or_poisoned().take() {
++        if let Some(tx) = self.pending_navigation.lock().expect("lock poisoned").take() {
+             _ = tx.send(());
+         }
+     }
+--- a/src/nested_router.rs
++++ b/src/nested_router.rs
+@@ -21,7 +21,6 @@
+     oco::Oco,
+     prelude::{ArcStoredValue, WriteValue},
+ };
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     computed::{ArcMemo, ScopedFuture},
+     owner::{provide_context, use_context, Owner},
+@@ -724,7 +723,7 @@
+         };
+         if !outlets.is_empty() {
+             let prev_index = outlets.len().saturating_sub(1);
+-            *outlets[prev_index].child.0.lock().or_poisoned() =
++            *outlets[prev_index].child.0.lock().expect("lock poisoned") =
+                 Some(outlet.clone());
+         }
+         outlets.push(outlet.clone());
+@@ -755,9 +754,9 @@
+                     })
+                     .await;
+                 let child = outlet.child.clone();
+-                *view_fn.lock().or_poisoned() =
++                *view_fn.lock().expect("lock poisoned") =
+                     Box::new(move |owner_where_used| {
+-                        *route_owner.lock().or_poisoned() =
++                        *route_owner.lock().expect("lock poisoned") =
+                             Some(owner_where_used.clone());
+                         let view = view.clone();
+                         let child = child.clone();
+@@ -830,7 +829,7 @@
+             .unzip();
+ 
+         if outlets.get(*items).is_some() && *items > 0 {
+-            *outlets[*items - 1].child.0.lock().or_poisoned() =
++            *outlets[*items - 1].child.0.lock().expect("lock poisoned") =
+                 Some(outlets[*items].clone());
+         }
+ 
+@@ -950,15 +949,15 @@
+                                     })
+                                 })
+                                 .await;
+-                            *view_fn.lock().or_poisoned() =
++                            *view_fn.lock().expect("lock poisoned") =
+                                 Box::new(move |owner_where_used| {
+                                     let prev_owner = route_owner
+                                         .lock()
+-                                        .or_poisoned()
++                                        .expect("lock poisoned")
+                                         .replace(owner_where_used.clone());
+                                     let view = view.clone();
+                                     let full_tx =
+-                                        full_tx.lock().or_poisoned().take();
++                                        full_tx.lock().expect("lock poisoned").take();
+                                     let child = child.clone();
+                                     let params =
+                                         params_including_parents.clone();
+@@ -1017,7 +1016,7 @@
+                             outer_owner,
+                         );
+                     } else {
+-                        *outlets[*items].child.0.lock().or_poisoned() = None;
++                        *outlets[*items].child.0.lock().expect("lock poisoned") = None;
+                     }
+ 
+                     return level;
+@@ -1042,7 +1041,7 @@
+                         outer_owner,
+                     )
+                 } else {
+-                    *current.child.0.lock().or_poisoned() = None;
++                    *current.child.0.lock().expect("lock poisoned") = None;
+                     level
+                 }
+             }
+@@ -1085,7 +1084,7 @@
+         let outer_owner = outer_owner.clone();
+         (move || {
+             trigger.track();
+-            let mut view_fn = view_fn.lock().or_poisoned();
++            let mut view_fn = view_fn.lock().expect("lock poisoned");
+             view_fn(outer_owner.child())
+         })
+         .into_any()
+@@ -1100,12 +1099,12 @@
+ {
+     let ChildRoute(child) = use_context()
+         .expect("<Outlet/> used without RouteContext being provided.");
+-    let child = child.lock().or_poisoned().clone();
++    let child = child.lock().expect("lock poisoned").clone();
+     let outer_owner = Owner::current().unwrap();
+     child.map(|child| {
+         move || {
+             child.trigger.track();
+-            let mut view_fn = child.view_fn.lock().or_poisoned();
++            let mut view_fn = child.view_fn.lock().expect("lock poisoned");
+             view_fn(outer_owner.child())
+         }
+     })

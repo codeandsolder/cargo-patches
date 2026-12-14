@@ -1,0 +1,95 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -193,7 +193,7 @@
+ ]
+ 
+ [dependencies.base64]
+-version = "0.22"
++version = "0.23"
+ optional = true
+ default-features = true
+ 
+@@ -250,15 +250,8 @@
+ [dependencies.oco_ref]
+ version = "0.2.1"
+ 
+-[dependencies.or_poisoned]
+-version = "0.1.0"
+-
+-[dependencies.paste]
+-version = "1.0"
+-default-features = true
+-
+ [dependencies.rand]
+-version = "0.9"
++version = "0.10"
+ optional = true
+ default-features = true
+ 
+--- a/src/error_boundary.rs
++++ b/src/error_boundary.rs
+@@ -2,7 +2,6 @@
+ use futures::{channel::oneshot, future::join_all};
+ use hydration_context::{SerializedDataId, SharedContext};
+ use leptos_macro::component;
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     computed::ArcMemo,
+     effect::RenderEffect,
+@@ -536,7 +535,7 @@
+                 } else {
+                     let children = children.build();
+                     let fallback =
+-                        (fallback_fn.lock().or_poisoned())(errors.clone());
++                        (fallback_fn.lock().expect("lock poisoned"))(errors.clone());
+                     let fallback =
+                         fallback.hydrate_async(&cursor, &position).await;
+                     (children, Some(fallback))
+@@ -562,7 +561,7 @@
+                         // yes errors, and was showing children
+                         (false, None) => {
+                             state.fallback = Some(
+-                                (fallback_fn.lock().or_poisoned())(
++                                (fallback_fn.lock().expect("lock poisoned"))(
+                                     self.errors.clone(),
+                                 )
+                                 .build(),
+--- a/src/nonce.rs
++++ b/src/nonce.rs
+@@ -173,7 +173,7 @@
+             engine::{self, general_purpose},
+             Engine as _,
+         };
+-        use rand::{rng, RngCore as _};
++        use rand::{rng, Rng as _};
+         const NONCE_ENGINE: engine::GeneralPurpose =
+             engine::GeneralPurpose::new(
+                 &alphabet::URL_SAFE,
+--- a/src/suspense_component.rs
++++ b/src/suspense_component.rs
+@@ -6,7 +6,6 @@
+ use futures::{channel::oneshot, select, FutureExt};
+ use hydration_context::SerializedDataId;
+ use leptos_macro::component;
+-use or_poisoned::OrPoisoned;
+ use reactive_graph::{
+     computed::{
+         suspense::{LocalResourceNotifier, SuspenseContext},
+@@ -399,7 +398,7 @@
+                             // check the children for additional pending tasks
+                             // the will catch additional resource reads nested inside a conditional depending on initial resource reads
+                             if let Some(children) =
+-                                children.lock().or_poisoned().as_mut()
++                                children.lock().expect("lock poisoned").as_mut()
+                             {
+                                 children.dry_resolve();
+                             }
+@@ -459,7 +458,7 @@
+                     }
+                     _ = tasks_rx => {
+                         let children = {
+-                            let mut children_lock = children.lock().or_poisoned();
++                            let mut children_lock = children.lock().expect("lock poisoned");
+                             children_lock.take().expect("children should not be removed until we render here")
+                         };
+ 

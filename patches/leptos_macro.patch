@@ -1,0 +1,11 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -130,7 +130,7 @@
+ default-features = true
+ 
+ [dependencies.itertools]
+-version = "0.14"
++version = "0.15"
+ default-features = true
+ 
+ [dependencies.leptos_hot_reload]
