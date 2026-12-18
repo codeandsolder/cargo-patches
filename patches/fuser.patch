@@ -1,79 +1,54 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -118,8 +118,9 @@
- version = "2.7.2"
- 
+@@ -132,6 +132,7 @@
  [dependencies.nix]
--version = "0.31.0"
-+version = "0.32.0"
+ version = "0.32.0"
  features = [
 +    "feature",
      "fs",
      "user",
      "poll",
-@@ -132,9 +133,6 @@
- 
+@@ -145,9 +146,6 @@
  [dependencies.num_enum]
- version = "0.7.5"
--
+ version = "0.7.6"
+ 
 -[dependencies.page_size]
 -version = "0.6.0"
- 
+-
  [dependencies.parking_lot]
- version = "0.12"
-@@ -176,7 +174,7 @@
- version = "0.11.7"
+ version = "0.12.5"
  
- [dev-dependencies.nix]
--version = "0.31.0"
-+version = "0.32.0"
- features = [
-     "poll",
-     "fs",
 --- a/Cargo.toml.orig
 +++ b/Cargo.toml.orig
 @@ -30,7 +30,6 @@
- log = "0.4.6"
- memchr = "2.7.2"
- num_enum = "0.7.5"
+ log = "0.4.35"
+ memchr = "2.8.3"
+ num_enum = "0.7.6"
 -page_size = "0.6.0"
- parking_lot = "0.12"
- ref-cast = "1.0.25"
- serde = { version = "1.0.102", features = ["std", "derive"], optional = true }
+ parking_lot = "0.12.5"
+ ref-cast = "1.0.27"
+ serde = { version = "1.0.229", features = ["std", "derive"], optional = true }
 @@ -38,7 +37,7 @@
- async-trait = { version = "0.1", optional = true }
- tokio = { version = "1.48.0", features = ["rt", "rt-multi-thread"], optional = true }
- zerocopy = { version = "0.8", features = ["derive"] }
--nix = { version = "0.31.0", features = ["fs", "user", "poll", "socket", "uio", "mount", "process", "ioctl"] }
+ async-trait = { version = "0.1.92", optional = true }
+ tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread"], optional = true }
+ zerocopy = { version = "0.8.64", features = ["derive"] }
+-nix = { version = "0.32.0", features = ["fs", "user", "poll", "socket", "uio", "mount", "process", "ioctl"] }
 +nix = { version = "0.32.0", features = ["fs", "user", "poll", "socket", "uio", "mount", "process", "ioctl", "feature"] }
  
  [dev-dependencies]
- env_logger = "0.11.7"
-@@ -46,7 +45,7 @@
- rmp-serde = "1.3.0"
- serde = { version = "1.0.102", features = ["std", "derive"] }
- tempfile = "3.10.1"
--nix = { version = "0.31.0", features = ["poll", "fs", "ioctl"] }
-+nix = { version = "0.32.0", features = ["poll", "fs", "ioctl"] }
- 
- [build-dependencies]
- pkg-config = "0.3.14"
+ env_logger = "0.11.12"
 --- a/src/channel.rs
 +++ b/src/channel.rs
-@@ -43,6 +43,48 @@
-                 Ok(size) => return Ok(size),
-                 Err(Errno::ENOENT | Errno::EINTR | Errno::EAGAIN) => continue,
-                 Err(err) => return Err(err),
-+            }
-+        }
-+    }
-+
+@@ -72,6 +72,48 @@
+         }
+     }
+ 
 +    /// Cancellable readers must not block after another reader consumes a
 +    /// readiness event. The FUSE file description is shared by channel clones.
 +    pub(crate) fn set_nonblocking(&self) -> nix::Result<()> {
 +        use nix::fcntl::{FcntlArg, OFlag, fcntl};
-+        let flags = OFlag::from_bits_retain(fcntl(&self.0, FcntlArg::F_GETFL)?);
-+        fcntl(&self.0, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
++        let flags = OFlag::from_bits_retain(fcntl(self, FcntlArg::F_GETFL)?);
++        fcntl(self, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
 +        Ok(())
 +    }
 +
@@ -106,12 +81,16 @@
 +                Ok(size) => return Ok(Some(size)),
 +                Err(Errno::ENOENT | Errno::EINTR | Errno::EAGAIN) => continue,
 +                Err(error) => return Err(error),
-             }
-         }
-     }
++            }
++        }
++    }
++
+     /// Returns the FUSE device of this channel.
+     pub(crate) fn device(&self) -> Arc<DevFuse> {
+         self.device_ref().clone()
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -618,7 +618,11 @@
+@@ -665,7 +665,11 @@
      }
  
      fn max_pages(&self) -> u16 {
@@ -124,9 +103,27 @@
      }
  }
  
+@@ -1687,6 +1691,7 @@
+             negotiated: InitFlags::FUSE_FLOCK_LOCKS,
+             kernel_capabilities: InitFlags::FUSE_FLOCK_LOCKS,
+             kernel_abi: None,
++            shutdown: None,
+         };
+         request::RequestWithSender::new(se.ch.sender(), &request.0, se.negotiated)
+             .unwrap()
+--- a/src/request.rs
++++ b/src/request.rs
+@@ -915,6 +915,7 @@
+                 negotiated: InitFlags::empty(),
+                 kernel_capabilities: InitFlags::empty(),
+                 kernel_abi: None,
++                shutdown: None,
+                 in_flight: in_flight.clone(),
+                 index,
+             };
 --- a/src/session.rs
 +++ b/src/session.rs
-@@ -286,6 +286,23 @@
+@@ -405,6 +405,23 @@
      /// # Errors
      /// Returns any final error when the session comes to an end.
      pub fn run(self) -> io::Result<()> {
@@ -150,7 +147,7 @@
          let Session {
              filesystem,
              ch,
-@@ -331,6 +348,11 @@
+@@ -451,6 +468,11 @@
              }
          }
          channels.push(ch);
@@ -162,15 +159,15 @@
  
          let mut threads = Vec::with_capacity(n_threads);
          let session_id = CURRENT_SESSION.get();
-@@ -346,6 +368,7 @@
+@@ -467,6 +489,7 @@
                  negotiated,
                  kernel_capabilities,
                  kernel_abi: proto_version,
 +                shutdown: shutdown.clone(),
+                 in_flight: in_flight.clone(),
+                 index: i,
              };
-             threads.push(thread::Builder::new().name(thread_name).spawn(move || {
-                 CURRENT_SESSION.set(session_id);
-@@ -546,6 +569,21 @@
+@@ -676,6 +699,21 @@
          }
      }
  
@@ -192,15 +189,15 @@
      /// Returns an object that can be used to send notifications to the kernel
      pub fn notifier(&self) -> Notifier {
          Notifier::new(
-@@ -582,6 +620,7 @@
+@@ -715,6 +753,7 @@
      pub(crate) negotiated: InitFlags,
      pub(crate) kernel_capabilities: InitFlags,
      pub(crate) kernel_abi: Option<Version>,
-+    shutdown: Option<Arc<OwnedFd>>,
- }
- 
- impl<FS: Filesystem> SessionEventLoop<FS> {
-@@ -593,8 +632,14 @@
++    pub(crate) shutdown: Option<Arc<OwnedFd>>,
+     /// The requests being handled, shared by the session's event loops
+     pub(crate) in_flight: Arc<InFlight>,
+     /// Which of them this is, as `in_flight` knows them
+@@ -730,8 +769,14 @@
          loop {
              // Read the next request from the given channel to kernel driver
              // The kernel driver makes sure that we get exactly one request per read
@@ -217,3 +214,27 @@
                      match RequestWithSender::new(self.ch.sender(), &buf[..size], self.negotiated) {
                          // Dispatch request
                          Some(req) => {
+@@ -2526,6 +2571,7 @@
+             negotiated: InitFlags::empty(),
+             kernel_capabilities: InitFlags::empty(),
+             kernel_abi: None,
++            shutdown: None,
+         };
+ 
+         let unique: u64 = 4;
+@@ -2580,6 +2626,7 @@
+             negotiated: InitFlags::empty(),
+             kernel_capabilities: InitFlags::empty(),
+             kernel_abi: None,
++            shutdown: None,
+         };
+ 
+         let unique: u64 = 4;
+@@ -2668,6 +2715,7 @@
+             negotiated: InitFlags::empty(),
+             kernel_capabilities: InitFlags::empty(),
+             kernel_abi: None,
++            shutdown: None,
+         });
+         (se, kernel, events, release)
+     }
