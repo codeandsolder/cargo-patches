@@ -1,5 +1,74 @@
 # FUSE for Rust - Changelog
 
+## 0.20.0 - 2026-12-13
+
+Breaking changes:
+* `Filesystem::destroy()` takes `&self`, and is called before `FUSE_DESTROY` is answered, as in
+  libfuse. Requests that arrive after it fail with `EIO`
+* macOS: filesystems are no longer case-insensitive by default. Request
+  `InitFlags::FUSE_CASE_INSENSITIVE` to enable it
+* macOS: `InitFlags` only contains flags supported by macFUSE. Linux-only flags previously enabled
+  unrelated macFUSE flags
+* macOS: require macFUSE 5.5.0 or later and its FSKit backend, on macOS 27 or later. The kernel
+  extension is no longer supported, and libfuse is no longer linked
+* macOS: `SessionACL::Owner` is enforced by fuser rather than by macFUSE, as
+  `SessionACL::RootAndOwner` is: it allows root, and cannot refuse what macFUSE answers from its
+  caches
+* Remove the `macos-no-mount` feature flag
+* macOS: remove `Filesystem::getxtimes()`, `Filesystem::exchange()` and `ReplyXTimes`, which the
+  FSKit backend never sends
+
+New features:
+* Add the `experimental-macos-nfs` feature, which mounts via the macOS NFS client instead of
+  macFUSE (macOS 27 or later). macOS drops such a mount once it has gone five minutes without an
+  answer, as when its process has gone, losing writes not yet sent to the filesystem.
+  `MountOption::CUSTOM("deadtimeout=0")` keeps it until `umount -f`. With
+  `MountOption::AutoUnmount`, a process forked when mounting unmounts it by force once the mounting
+  process has gone. Files that the mounting process had mapped into memory as it mounted stay in
+  use until the mount goes. See `docs/macos-nfs.md`
+* Add `Filesystem::interrupt()` for `FUSE_INTERRUPT`. As in libfuse, an interrupt reaches the
+  filesystem only once its request has been passed to its handler, and one answered `EAGAIN` is
+  passed on again later
+* Add `Filesystem::flock()` for BSD `flock(2)` locks
+* Add `ReplyCreate::created_with_ttls()` and `ReplyDirectoryPlus::add_with_ttls()`
+* Add `ReplyData::data_vectored()`
+* Add `KernelConfig::set_request_timeout()` for `FUSE_REQUEST_TIMEOUT` (Linux 6.14)
+* Add `InitFlags::FUSE_ACCESS_EXTENDED` and `InitFlags::FUSE_NODE_RWLOCK` on macOS
+* macOS: support `Config::n_threads`
+
+Bug fixes:
+* macOS: `spawn_mount()` and `Session::spawn()` wait for the mount to complete, and return an
+  error if it fails
+* macOS: fix a hang when dropping a session before its mount completed
+* macOS: fix `mount()` and `Session::run()` returning `Ok(())` when the mount fails
+* macOS: improve mount error messages
+* Fix `SessionUnmounter::unmount()` and `Session::unmount()` so they can be retried after failing
+* macOS: fix relative mount points
+* macOS: fix unmounting an unrelated filesystem mounted at the same path
+* macOS: force unmount a filesystem that is still in use when its session ends, instead of leaving
+  it mounted with nothing to serve it
+* macOS: close the macFUSE connection as soon as the session's event loop ends
+* Fix a read of uninitialized memory when mounting through `fusermount`
+* Fix "Failed to send FUSE reply" errors logged for interrupted requests with `clone_fd`
+* Fix the kernel sending `FUSE_INTERRUPT` for every interrupted request on sessions not owned by
+  root
+* Fix a request hanging forever on NetBSD when its reply did not fit in perfused's socket buffer
+* Fix building for Android without the `libfuse` feature
+* Fix building for NetBSD, DragonFly and OpenBSD
+* Raise the minimum versions of dependencies to ones that are tested
+* Allow `MountOption::AutoUnmount` with `SessionACL::Owner` when running as root, or with
+  fusermount3 3.15 or later
+* Improve the error message when `MountOption::AutoUnmount` requires a missing mount helper
+* macOS: refuse other users' requests with `SessionACL::Owner` and `SessionACL::RootAndOwner`
+* macOS: ignore `MountOption::AutoUnmount`, `MountOption::Subtype` and `MountOption::DirSync`,
+  which macFUSE does not support
+* macOS: fix the INIT reply size and RENAME parsing to match the negotiated protocol
+* macOS: fix a panic in `setattr()` with a `crtime`, `chgtime` or `bkuptime` before 1970
+* Document that `SessionACL::RootAndOwner` is enforced in userspace, and does not protect data
+  cached by the kernel
+* Document that `Session::from_fd()` and `Session::as_fd()` are not supported on macOS
+* Document that FUSE-T is not supported
+
 ## 0.19.0 - 2026-11-20
 
 Breaking changes:

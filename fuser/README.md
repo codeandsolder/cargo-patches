@@ -37,13 +37,13 @@ A working FUSE filesystem consists of three parts:
 
 The kernel driver is provided by the FUSE project, the userspace implementation needs to be provided by the developer. FUSE-Rust provides a replacement for the libfuse userspace library between these two. This way, a developer can fully take advantage of the Rust type interface and runtime features when building a FUSE filesystem in Rust.
 
-Except for a single setup (mount) function call and a final teardown (umount) function call to libfuse, everything runs in Rust, and on Linux these calls to libfuse are optional. They can be removed by building without the "libfuse" feature flag.
+Except for a single setup (mount) function call and a final teardown (umount) function call to libfuse, everything runs in Rust, and on Linux these calls to libfuse are optional. They can be removed by building without the "libfuse" feature flag. On macOS, libfuse is not used.
 
 ## Dependencies
 
-FUSE must be installed to build or run programs that use FUSE-Rust (i.e. kernel driver and libraries. Some platforms may also require userland utils like `fusermount`). A default installation of FUSE is usually sufficient.
+FUSE must be installed to run programs that use FUSE-Rust, and except on macOS, to build them (i.e. kernel driver and libraries. Some platforms may also require userland utils like `fusermount`). A default installation of FUSE is usually sufficient.
 
-To build FUSE-Rust or any program that depends on it, `pkg-config` needs to be installed as well.
+To build FUSE-Rust or any program that depends on it, `pkg-config` needs to be installed as well, except on macOS.
 
 ### Linux
 
@@ -69,27 +69,68 @@ sudo apt-get install libfuse-dev pkg-config
 sudo yum install fuse-devel pkgconfig
 ```
 
-### macOS (untested)
+### macOS
 
-Install [FUSE for macOS], which can be obtained from their website or installed using the Homebrew or Nix package managers. macOS version 10.9 or later is required. If you are using a Mac with Apple Silicon, you must also [enable support for third party kernel extensions][enable kext].
+Install [FUSE for macOS], which can be obtained from their website or installed using Homebrew.
+Building does not need it, nor `pkg-config`: fuser loads macFUSE's MFMount framework when it
+mounts. Only the latest macFUSE release is supported, on the latest macOS release: macFUSE
+5.5.0 or later, on macOS 27 or later. fuser mounts with macFUSE's FSKit backend, which needs no
+kernel extension. macFUSE's file system extensions must be enabled in System Settings > General >
+Login Items & Extensions > File System Extensions. fuser's macOS CI tests this backend.
+
+What differs from Linux:
+
+* Mount as the logged-in user: a mount by root, as with `sudo`, may fail. See macFUSE's
+  troubleshooting pages for [users][macFUSE troubleshooting] and
+  [developers][macFUSE troubleshooting for developers].
+* Do not `fork()` after mounting: the connection to macFUSE does not survive in the child.
+* Unmounting is not lazy: `SessionUnmounter::unmount()` fails with `EBUSY` while the filesystem
+  is in use.
+* A process that exits without unmounting leaves its filesystem mounted, until
+  `umount <mountpoint>`. `MountOption::AutoUnmount` is ignored.
+* `SessionACL::Owner`, the default, is enforced by fuser rather than the kernel, as
+  `SessionACL::RootAndOwner` is: macFUSE's FSKit backend has no `allow_other`. It also allows
+  root, as macFUSE's own requests read as root's, and cannot refuse what macFUSE answers from its
+  caches, or through a handle that another process opened. To keep other users out, mount under a
+  directory that they cannot enter.
+* `chown` succeeds without reaching the filesystem, as macFUSE mounts with `noowners`.
+* macFUSE speaks FUSE protocol 7.19, and its FSKit backend does not support the notification
+  API yet.
+
+macFUSE's kernel extension is not supported, and fuser refuses a `backend=` mount option other
+than `backend=fskit`.
+
+[FUSE-T] is not supported: fuser is not tested with it, and does not speak its socket protocol.
+
+Experimental: with the `experimental-macos-nfs` feature, fuser needs no macFUSE, on macOS 27 or
+later. It serves the filesystem over NFSv4.1 from within the process, on a Unix-domain socket that
+only the user running it can reach, and mounts it with macOS's own `mount_nfs`. Filesystems use the
+same API, and opens, byte-range locks and the removal of open files reach them as with FUSE, except
+a file open only to users other than the one removing it, which macOS renames to a hidden `.nfs.*`
+name first. But the kernel's client is an NFS client:
+
+* NFS carries less than FUSE: requests carry the caller's uid and gid but no supplementary groups,
+  there are no extended attributes, and notifications only invalidate what the client cached, within
+  a second.
+* A filesystem is to give the id of a file removed while open to no other node until every handle of
+  the file is released, and then to a regular file alone. Its `readdir` offsets should hold from one
+  open of a directory to the next.
+* macOS drops a mount that answers nothing for five minutes, as `umount -f` would, so that writes
+  not yet sent to the filesystem are lost: that of a process that has gone without unmounting, once
+  the mount is next used, of one stopped in a debugger, or of one whose filesystem holds up 16
+  requests while the client has 16 more waiting. `MountOption::CUSTOM("deadtimeout=0")` has macOS
+  keep the mount. `MountOption::AutoUnmount` is recommended, which unmounts the mount as its process
+  exits.
+
+[docs/macos-nfs.md](docs/macos-nfs.md) has all of it: what reaches the filesystem and in what
+order, what the client caches, how signals and interrupts work, and what `MountOption::AutoUnmount`
+can and cannot do.
 
 
 #### To install using Homebrew
 
 ```sh
-brew install macfuse pkgconf
-```
-
-#### To install using Nix
-
-``` sh
-nix-env -iA nixos.macfuse-stubs nixos.pkg-config
-```
-
-When using `nix` it is required that you specify `PKG_CONFIG_PATH` environment variable to point at where `macfuse` is installed:
-
-``` sh
-export PKG_CONFIG_PATH=${HOME}/.nix-profile/lib/pkgconfig
+brew install --cask macfuse
 ```
 
 ### FreeBSD
@@ -121,7 +162,7 @@ Most features of libfuse up to 3.10.3 are implemented. Feel free to contribute. 
 
 ## Compatibility
 
-Developed and tested on Linux. Tested under [Linux][FUSE for Linux] and [FreeBSD][FUSE for FreeBSD] using stable [Rust] (see CI for details).
+Developed and tested on Linux. Tested under [Linux][FUSE for Linux], [FreeBSD][FUSE for FreeBSD] and [macOS][FUSE for macOS] (macFUSE's FSKit backend, and the experimental NFS backend) using stable [Rust] (see CI for details).
 
 ## License
 
@@ -143,5 +184,7 @@ Fork, hack, ~~submit pull request~~. Make sure to make it useful for the target 
 
 [FUSE for Linux]: https://github.com/libfuse/libfuse/
 [FUSE for macOS]: https://macfuse.github.io
-[enable kext]: https://github.com/macfuse/macfuse/wiki/Getting-Started#enabling-support-for-third-party-kernel-extensions-apple-silicon-macs
+[macFUSE troubleshooting]: https://github.com/macfuse/macfuse/wiki/Troubleshooting
+[macFUSE troubleshooting for developers]: https://github.com/macfuse/macfuse/wiki/Troubleshooting-(Developer)
+[FUSE-T]: https://www.fuse-t.org
 [FUSE for FreeBSD]: https://wiki.freebsd.org/FUSEFS
