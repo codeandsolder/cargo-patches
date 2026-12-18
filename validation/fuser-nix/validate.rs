@@ -35,7 +35,7 @@ mod tests {
                 },
             );
         }
-        fn destroy(&mut self) {
+        fn destroy(&self) {
             let _ = self.0.send(());
         }
     }
