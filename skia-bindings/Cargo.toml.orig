@@ -9,7 +9,7 @@ keywords = ["skia", "rust-bindings", "vulkan", "opengl", "pdf"]
 categories = ["external-ffi-bindings", "graphics", "multimedia::images", "rendering::graphics-api", "visualization"]
 license = "MIT"
 
-version = "0.158.0"
+version = "0.159.0"
 authors = ["LongYinan <lynweklm@gmail.com>", "Armin Sander <armin@replicator.org>"]
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ include = [
 	"build.rs",
 	"build_support.rs",
 	"build_support/**/*.rs",
+	"dawn/**/*",
 	"src/**/*.h",
 	"src/**/*.cpp",
 	"src/*.rs" ]
@@ -33,14 +34,7 @@ doctest = false
 # prefixed with "skia-" it names the unpacked root directory, so keep it short because
 # filesystem path sizes are restricted.
 [package.metadata]
-skia = "m158.4"
-# The Dawn revision that Skia's upstream `DEPS` pins for this milestone. The `wgpu` feature
-# generates Skia's WebGPU headers from it (ADR 0003).
-dawn = "1716e88cc9e58398fab5d4473f7f2e858667b677"
-# The Python packages that Dawn's generator imports, at the revisions that Skia's upstream `DEPS`
-# pins for this milestone. The fork's `DEPS` does not sync them.
-jinja2 = "c3027d884967773057bf74b957e3fea87e5df4d7"
-markupsafe = "4256084ae14175d38a3ff7d739dca83ae49ccec6"
+skia = "m159.1"
 
 [features]
 default = ["binary-cache", "embed-icudtl", "pdf"]
@@ -71,6 +65,8 @@ binary-cache = ["dep:flate2", "dep:tar"]
 embed-icudtl = []
 embed-freetype = []
 freetype-woff2 = []
+# Build FreeType next to CoreText (macOS) and DirectWrite (Windows), for `FontMgr::custom_empty()`.
+freetype-alongside-native = []
 # Panic when any compilation steps are required to run.
 # See <https://github.com/rust-skia/rust-skia/pull/1121>.
 no-compile = []
@@ -82,9 +78,13 @@ jpeg-decode = []
 [dependencies]
 mozjpeg-sys = { version = "2", features = ["with_simd"], optional = true }
 
+# `src/wasm_libc.rs` reads the browser's clock and writes Skia's output to its console.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-sys = { version = "0.3", features = ["Performance", "console"] }
+
 [build-dependencies]
 cc = { version = "1.1.28" }
-bindgen = { version = "0.73.2" }
+bindgen = { version = "0.73.2", default-features = false, features = ["logging", "runtime"] }
 pkg-config = "0.3.32"
 
 # For enum variant name replacements.
@@ -103,7 +103,7 @@ toml = "1.0.3"
 [dev-dependencies]
 # build dependencies duplicated for testing :(
 cc = { version = "1.1.28" }
-bindgen = { version = "0.73.2" }
+bindgen = { version = "0.73.2", default-features = false, features = ["logging", "runtime"] }
 pkg-config = "0.3.32"
 regex = "1.12.3"
 heck = "0.5.0"

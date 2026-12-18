@@ -6,8 +6,8 @@ use pkg_config;
 pub struct Linux;
 
 impl PlatformDetails for Linux {
-    fn uses_freetype(&self) -> bool {
-        true
+    fn freetype_build(&self) -> FreeTypeBuild {
+        FreeTypeBuild::Always
     }
 
     fn gn_args(&self, config: &BuildConfiguration, builder: &mut GnArgsBuilder) {
@@ -35,7 +35,13 @@ impl PlatformDetails for Linux {
 }
 
 pub fn link_libraries(features: &Features) -> Vec<String> {
-    let mut libs = vec!["stdc++".to_string()];
+    link_libraries_with_cpp_stdlib(features, "stdc++")
+}
+
+/// The Linux link libraries with the given C++ standard library, because FreeBSD links libc++
+/// (`c++`) where Linux links libstdc++ (`stdc++`).
+pub fn link_libraries_with_cpp_stdlib(features: &Features, cpp_stdlib: &str) -> Vec<String> {
+    let mut libs = vec![cpp_stdlib.to_string()];
 
     // Use pkg-config for system libraries when available
     // When `embed-freetype` is enabled, Skia builds its own FreeType
@@ -65,6 +71,10 @@ pub fn link_libraries(features: &Features) -> Vec<String> {
         add_pkg_config_libs(&mut libs, "libpng", &["png16"]);
         add_pkg_config_libs(&mut libs, "zlib", &["z"]);
         add_pkg_config_libs(&mut libs, "harfbuzz", &["harfbuzz"]);
+        // The system HarfBuzz ships its font subsetting functions in a separate library.
+        if features.pdf_subsets_fonts_with_harfbuzz() {
+            add_pkg_config_libs(&mut libs, "harfbuzz-subset", &["harfbuzz-subset"]);
+        }
         add_pkg_config_libs(&mut libs, "expat", &["expat"]);
 
         // ICU libraries - try pkg-config first, fallback to manual linking

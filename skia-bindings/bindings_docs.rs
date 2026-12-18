@@ -1077,11 +1077,11 @@ pub type std_basic_string_const_reverse_iterator = u8;
 pub struct std_basic_string___long {
     pub _address: u8,
 }
-pub const std_basic_string___min_cap: std_basic_string__bindgen_ty_2 =
-    std_basic_string__bindgen_ty_2::__min_cap;
+pub const std_basic_string___min_cap: std_basic_string__bindgen_ty_1 =
+    std_basic_string__bindgen_ty_1::__min_cap;
 #[repr(i32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
-pub enum std_basic_string__bindgen_ty_2 {
+pub enum std_basic_string__bindgen_ty_1 {
     __min_cap = 0,
 }
 #[repr(C)]
@@ -1097,7 +1097,7 @@ pub struct std_basic_string___rep {
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct std_basic_string__bindgen_ty_1 {
+pub struct std_basic_string__bindgen_ty_2 {
     pub _address: u8,
 }
 #[repr(C)]
@@ -2006,13 +2006,6 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
-pub struct SkSpan<T> {
-    pub _phantom_0: ::core::marker::PhantomData<::core::cell::UnsafeCell<T>>,
-    pub fPtr: *mut T,
-    pub fSize: usize,
-}
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
 pub struct SkIRect {
     pub fLeft: i32,
     pub fTop: i32,
@@ -2064,15 +2057,15 @@ const _: () = {
     ["Offset of field: SkRect::fBottom"][::core::mem::offset_of!(SkRect, fBottom) - 12usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkRect6BoundsE6SkSpanIK7SkPointE"]
+    #[link_name = "\u{1}__ZN6SkRect6BoundsE6SkSpanIK7SkPointLm18446744073709551615EE"]
     pub fn SkRect_Bounds(pts: SkSpan<SkPoint>) -> __BindgenOpaqueArray<[u32; 5usize]>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkRect14setBoundsCheckE6SkSpanIK7SkPointE"]
+    #[link_name = "\u{1}__ZN6SkRect14setBoundsCheckE6SkSpanIK7SkPointLm18446744073709551615EE"]
     pub fn SkRect_setBoundsCheck(this: *mut SkRect, pts: SkSpan<SkPoint>) -> bool;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkRect16setBoundsNoCheckE6SkSpanIK7SkPointE"]
+    #[link_name = "\u{1}__ZN6SkRect16setBoundsNoCheckE6SkSpanIK7SkPointLm18446744073709551615EE"]
     pub fn SkRect_setBoundsNoCheck(this: *mut SkRect, pts: SkSpan<SkPoint>);
 }
 unsafe extern "C" {
@@ -2392,7 +2385,7 @@ unsafe extern "C" {
     ) -> __BindgenOpaqueArray<[u32; 11usize]>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkMatrix10PolyToPolyE6SkSpanIK7SkPointES3_"]
+    #[link_name = "\u{1}__ZN8SkMatrix10PolyToPolyE6SkSpanIK7SkPointLm18446744073709551615EES3_"]
     pub fn SkMatrix_PolyToPoly(
         src: SkSpan<SkPoint>,
         dst: SkSpan<SkPoint>,
@@ -2415,11 +2408,11 @@ unsafe extern "C" {
     pub fn SkMatrix_setAffine(this: *mut SkMatrix, affine: *const SkScalar) -> *mut SkMatrix;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK8SkMatrix9mapPointsE6SkSpanI7SkPointES0_IKS1_E"]
+    #[link_name = "\u{1}__ZNK8SkMatrix9mapPointsE6SkSpanI7SkPointLm18446744073709551615EES0_IKS1_Lm18446744073709551615EE"]
     pub fn SkMatrix_mapPoints(this: *const SkMatrix, dst: SkSpan<SkPoint>, src: SkSpan<SkPoint>);
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK8SkMatrix20mapHomogeneousPointsE6SkSpanI8SkPoint3ES0_IKS1_E"]
+    #[link_name = "\u{1}__ZNK8SkMatrix20mapHomogeneousPointsE6SkSpanI8SkPoint3Lm18446744073709551615EES0_IKS1_Lm18446744073709551615EE"]
     pub fn SkMatrix_mapHomogeneousPoints(
         this: *const SkMatrix,
         dst: SkSpan<SkPoint3>,
@@ -2427,7 +2420,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK8SkMatrix22mapPointsToHomogeneousE6SkSpanI8SkPoint3ES0_IK7SkPointE"]
+    #[link_name = "\u{1}__ZNK8SkMatrix22mapPointsToHomogeneousE6SkSpanI8SkPoint3Lm18446744073709551615EES0_IK7SkPointLm18446744073709551615EE"]
     pub fn SkMatrix_mapPointsToHomogeneous(
         this: *const SkMatrix,
         dst: SkSpan<SkPoint3>,
@@ -2435,7 +2428,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK8SkMatrix10mapVectorsE6SkSpanI7SkPointES0_IKS1_E"]
+    #[link_name = "\u{1}__ZNK8SkMatrix10mapVectorsE6SkSpanI7SkPointLm18446744073709551615EES0_IKS1_Lm18446744073709551615EE"]
     pub fn SkMatrix_mapVectors(this: *const SkMatrix, dst: SkSpan<SkVector>, src: SkSpan<SkVector>);
 }
 unsafe extern "C" {
@@ -5885,7 +5878,7 @@ unsafe extern "C" {
     pub fn SkCodec_ResultToString(arg1: SkCodec_Result) -> *const ::core::ffi::c_char;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN7SkCodec14MakeFromStreamENSt3__110unique_ptrI8SkStreamNS0_14default_deleteIS2_EEEE6SkSpanIKN8SkCodecs7DecoderEEPNS_6ResultEP16SkPngChunkReaderNS_15SelectionPolicyE"]
+    #[link_name = "\u{1}__ZN7SkCodec14MakeFromStreamENSt3__110unique_ptrI8SkStreamNS0_14default_deleteIS2_EEEE6SkSpanIKN8SkCodecs7DecoderELm18446744073709551615EEPNS_6ResultEP16SkPngChunkReaderNS_15SelectionPolicyE"]
     pub fn SkCodec_MakeFromStream(
         arg1: __BindgenOpaqueArray8<[u8; 8usize]>,
         decoders: SkSpan<SkCodecs_Decoder>,
@@ -5904,7 +5897,7 @@ unsafe extern "C" {
     ) -> __BindgenOpaqueArray8<[u8; 8usize]>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN7SkCodec12MakeFromDataE5sk_spIK6SkDataE6SkSpanIKN8SkCodecs7DecoderEEP16SkPngChunkReader"]
+    #[link_name = "\u{1}__ZN7SkCodec12MakeFromDataE5sk_spIK6SkDataE6SkSpanIKN8SkCodecs7DecoderELm18446744073709551615EEP16SkPngChunkReader"]
     pub fn SkCodec_MakeFromData(
         arg1: sk_sp<SkData>,
         decoders: SkSpan<SkCodecs_Decoder>,
@@ -9768,12 +9761,6 @@ unsafe extern "C" {
     ) -> __BindgenOpaqueArray8<[u8; 8usize]>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN5skgpu8graphite7Context15makeCPURecorderEv"]
-    pub fn skgpu_graphite_Context_makeCPURecorder(
-        this: *mut skgpu_graphite_Context,
-    ) -> __BindgenOpaqueArray8<[u8; 8usize]>;
-}
-unsafe extern "C" {
     #[link_name = "\u{1}__ZN5skgpu8graphite7Context21makePrecompileContextEv"]
     pub fn skgpu_graphite_Context_makePrecompileContext(this: *mut skgpu_graphite_Context) -> u8;
 }
@@ -9955,10 +9942,6 @@ impl skgpu_graphite_Context {
         arg1: *const skgpu_graphite_RecorderOptions,
     ) -> __BindgenOpaqueArray8<[u8; 8usize]> {
         skgpu_graphite_Context_makeRecorder(self, arg1)
-    }
-    #[inline]
-    pub unsafe fn makeCPURecorder(&mut self) -> __BindgenOpaqueArray8<[u8; 8usize]> {
-        skgpu_graphite_Context_makeCPURecorder(self)
     }
     #[inline]
     pub unsafe fn makePrecompileContext(&mut self) -> u8 {
@@ -10975,7 +10958,7 @@ const _: () = {
         [::core::mem::offset_of!(SkCanvas_Layer, fIncludesPadding) - 114usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas5LayerC1E5sk_spI8SkDeviceE6SkSpanIS1_I13SkImageFilterEERK7SkPaintbb"]
+    #[link_name = "\u{1}__ZN8SkCanvas5LayerC1E5sk_spI8SkDeviceE6SkSpanIS1_I13SkImageFilterELm18446744073709551615EERK7SkPaintbb"]
     pub fn SkCanvas_Layer_Layer(
         this: *mut SkCanvas_Layer,
         device: sk_sp<SkDevice>,
@@ -11096,7 +11079,7 @@ const _: () = {
         [::core::mem::offset_of!(SkCanvas_MCRec, fDeferredSaveCount) - 88usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas5MCRec8newLayerE5sk_spI8SkDeviceE6SkSpanIS1_I13SkImageFilterEERK7SkPaintbb"]
+    #[link_name = "\u{1}__ZN8SkCanvas5MCRec8newLayerE5sk_spI8SkDeviceE6SkSpanIS1_I13SkImageFilterELm18446744073709551615EERK7SkPaintbb"]
     pub fn SkCanvas_MCRec_newLayer(
         this: *mut SkCanvas_MCRec,
         layerDevice: sk_sp<SkDevice>,
@@ -11454,7 +11437,7 @@ unsafe extern "C" {
     pub fn SkCanvas_drawPaint(this: *mut SkCanvas, paint: *const SkPaint);
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas10drawPointsENS_9PointModeE6SkSpanIK7SkPointERK7SkPaint"]
+    #[link_name = "\u{1}__ZN8SkCanvas10drawPointsENS_9PointModeE6SkSpanIK7SkPointLm18446744073709551615EERK7SkPaint"]
     pub fn SkCanvas_drawPoints(
         this: *mut SkCanvas,
         mode: SkCanvas_PointMode,
@@ -11630,7 +11613,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas10drawGlyphsE6SkSpanIKtES0_IK7SkPointES0_IKjES0_IKcES3_RK6SkFontRK7SkPaint"]
+    #[link_name = "\u{1}__ZN8SkCanvas10drawGlyphsE6SkSpanIKtLm18446744073709551615EES0_IK7SkPointLm18446744073709551615EES0_IKjLm18446744073709551615EES0_IKcLm18446744073709551615EES3_RK6SkFontRK7SkPaint"]
     pub fn SkCanvas_drawGlyphs(
         this: *mut SkCanvas,
         glyphs: SkSpan<SkGlyphID>,
@@ -11643,7 +11626,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas10drawGlyphsE6SkSpanIKtES0_IK7SkPointES3_RK6SkFontRK7SkPaint"]
+    #[link_name = "\u{1}__ZN8SkCanvas10drawGlyphsE6SkSpanIKtLm18446744073709551615EES0_IK7SkPointLm18446744073709551615EES3_RK6SkFontRK7SkPaint"]
     pub fn SkCanvas_drawGlyphs1(
         this: *mut SkCanvas,
         glyphs: SkSpan<SkGlyphID>,
@@ -11654,7 +11637,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas17drawGlyphsRSXformE6SkSpanIKtES0_IK9SkRSXformE7SkPointRK6SkFontRK7SkPaint"]
+    #[link_name = "\u{1}__ZN8SkCanvas17drawGlyphsRSXformE6SkSpanIKtLm18446744073709551615EES0_IK9SkRSXformLm18446744073709551615EE7SkPointRK6SkFontRK7SkPaint"]
     pub fn SkCanvas_drawGlyphsRSXform(
         this: *mut SkCanvas,
         glyphs: SkSpan<SkGlyphID>,
@@ -11722,7 +11705,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkCanvas9drawAtlasEPK7SkImage6SkSpanIK9SkRSXformES3_IK6SkRectES3_IKjE11SkBlendModeRK17SkSamplingOptionsPS8_PK7SkPaint"]
+    #[link_name = "\u{1}__ZN8SkCanvas9drawAtlasEPK7SkImage6SkSpanIK9SkRSXformLm18446744073709551615EES3_IK6SkRectLm18446744073709551615EES3_IKjLm18446744073709551615EE11SkBlendModeRK17SkSamplingOptionsPS8_PK7SkPaint"]
     pub fn SkCanvas_drawAtlas(
         this: *mut SkCanvas,
         atlas: *const SkImage,
@@ -12949,6 +12932,62 @@ impl SkColorTable {
 }
 #[repr(C)]
 #[derive(Debug)]
+pub struct SkCaptureAsset {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct skcpu_Recorder {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+pub struct SkRecorder__bindgen_vtable(::core::ffi::c_void);
+#[repr(C)]
+#[derive(Debug)]
+pub struct SkRecorder {
+    pub vtable_: *const SkRecorder__bindgen_vtable,
+    pub fCapturedPictures: __BindgenOpaqueArray8<[u8; 16usize]>,
+}
+#[repr(i32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum SkRecorder_Type {
+    CPU = 0,
+    Ganesh = 1,
+    Graphite = 2,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of SkRecorder"][::core::mem::size_of::<SkRecorder>() - 24usize];
+    ["Alignment of SkRecorder"][::core::mem::align_of::<SkRecorder>() - 8usize];
+    ["Offset of field: SkRecorder::fCapturedPictures"]
+        [::core::mem::offset_of!(SkRecorder, fCapturedPictures) - 8usize];
+};
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN10SkRecorder4TODOEv"]
+    pub fn SkRecorder_TODO() -> *mut SkRecorder;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN10SkRecorderC2Ev"]
+    pub fn SkRecorder_SkRecorder(this: *mut SkRecorder);
+}
+impl SkRecorder {
+    #[inline]
+    pub unsafe fn TODO() -> *mut SkRecorder {
+        SkRecorder_TODO()
+    }
+    #[inline]
+    pub unsafe fn new() -> Self {
+        let mut __bindgen_tmp = ::core::mem::MaybeUninit::uninit();
+        SkRecorder_SkRecorder(__bindgen_tmp.as_mut_ptr());
+        __bindgen_tmp.assume_init()
+    }
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN10SkRecorderD1Ev"]
+    pub fn SkRecorder_SkRecorder_destructor(this: *mut SkRecorder);
+}
+#[repr(C)]
+#[derive(Debug)]
 pub struct SkCapture {
     _unused: [u8; 0],
 }
@@ -12969,7 +13008,12 @@ pub struct SkContextPrivConst {
 }
 #[repr(C)]
 #[derive(Debug)]
-pub struct SkSharedContext {
+pub struct SkOpenTypeSVGDecoder {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct SkSharedState {
     _unused: [u8; 0],
 }
 #[repr(C)]
@@ -12981,8 +13025,15 @@ pub struct SkTraceMemoryDump {
 #[derive(Debug)]
 pub struct SkContext {
     pub fCaptureManager: sk_sp<SkCaptureManager>,
-    pub fSharedContext: sk_sp<SkSharedContext>,
+    pub fSharedState: sk_sp<SkSharedState>,
     pub fGPUContext: __BindgenOpaqueArray8<[u8; 8usize]>,
+}
+#[repr(i32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum SkContext_BackendSelection {
+    Automatic = 0,
+    CPU = 1,
+    GPU = 2,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -12990,8 +13041,8 @@ const _: () = {
     ["Alignment of SkContext"][::core::mem::align_of::<SkContext>() - 8usize];
     ["Offset of field: SkContext::fCaptureManager"]
         [::core::mem::offset_of!(SkContext, fCaptureManager) - 0usize];
-    ["Offset of field: SkContext::fSharedContext"]
-        [::core::mem::offset_of!(SkContext, fSharedContext) - 8usize];
+    ["Offset of field: SkContext::fSharedState"]
+        [::core::mem::offset_of!(SkContext, fSharedState) - 8usize];
     ["Offset of field: SkContext::fGPUContext"]
         [::core::mem::offset_of!(SkContext, fGPUContext) - 16usize];
 };
@@ -13002,6 +13053,92 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[link_name = "\u{1}__ZN9SkContext10endCaptureEv"]
     pub fn SkContext_endCapture(this: *mut SkContext) -> sk_sp<SkCapture>;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext12makeRecorderENS_16BackendSelectionEPKN5skgpu8graphite15RecorderOptionsE"]
+    pub fn SkContext_makeRecorder(
+        this: *mut SkContext,
+        backend: SkContext_BackendSelection,
+        graphiteOptions: *const skgpu_graphite_RecorderOptions,
+    ) -> __BindgenOpaqueArray8<[u8; 8usize]>;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext14fontCacheLimitEv"]
+    pub fn SkContext_fontCacheLimit(this: *const SkContext) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext17setFontCacheLimitEm"]
+    pub fn SkContext_setFontCacheLimit(this: *mut SkContext, bytes: usize) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext13fontCacheUsedEv"]
+    pub fn SkContext_fontCacheUsed(this: *const SkContext) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext19fontCacheCountLimitEv"]
+    pub fn SkContext_fontCacheCountLimit(this: *const SkContext) -> ::core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext22setFontCacheCountLimitEi"]
+    pub fn SkContext_setFontCacheCountLimit(
+        this: *mut SkContext,
+        count: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext18fontCacheCountUsedEv"]
+    pub fn SkContext_fontCacheCountUsed(this: *const SkContext) -> ::core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext14purgeFontCacheEv"]
+    pub fn SkContext_purgeFontCache(this: *mut SkContext);
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext20purgePinnedFontCacheEv"]
+    pub fn SkContext_purgePinnedFontCache(this: *mut SkContext);
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext27resourceCacheTotalBytesUsedEv"]
+    pub fn SkContext_resourceCacheTotalBytesUsed(this: *const SkContext) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext27resourceCacheTotalByteLimitEv"]
+    pub fn SkContext_resourceCacheTotalByteLimit(this: *const SkContext) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext30setResourceCacheTotalByteLimitEm"]
+    pub fn SkContext_setResourceCacheTotalByteLimit(this: *mut SkContext, newLimit: usize)
+    -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext38resourceCacheSingleAllocationByteLimitEv"]
+    pub fn SkContext_resourceCacheSingleAllocationByteLimit(this: *const SkContext) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext41setResourceCacheSingleAllocationByteLimitEm"]
+    pub fn SkContext_setResourceCacheSingleAllocationByteLimit(
+        this: *mut SkContext,
+        newLimit: usize,
+    ) -> usize;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext18purgeResourceCacheEv"]
+    pub fn SkContext_purgeResourceCache(this: *mut SkContext);
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZNK9SkContext23typefaceCacheCountLimitEv"]
+    pub fn SkContext_typefaceCacheCountLimit(this: *const SkContext) -> ::core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext26setTypefaceCacheCountLimitEi"]
+    pub fn SkContext_setTypefaceCacheCountLimit(
+        this: *mut SkContext,
+        count: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN9SkContext20dumpMemoryStatisticsEP17SkTraceMemoryDump"]
+    pub fn SkContext_dumpMemoryStatistics(this: *mut SkContext, dump: *mut SkTraceMemoryDump);
 }
 unsafe extern "C" {
     #[link_name = "\u{1}__ZN9SkContextD1Ev"]
@@ -13015,6 +13152,88 @@ impl SkContext {
     #[inline]
     pub unsafe fn endCapture(&mut self) -> sk_sp<SkCapture> {
         SkContext_endCapture(self)
+    }
+    #[inline]
+    pub unsafe fn makeRecorder(
+        &mut self,
+        backend: SkContext_BackendSelection,
+        graphiteOptions: *const skgpu_graphite_RecorderOptions,
+    ) -> __BindgenOpaqueArray8<[u8; 8usize]> {
+        SkContext_makeRecorder(self, backend, graphiteOptions)
+    }
+    #[inline]
+    pub unsafe fn fontCacheLimit(&self) -> usize {
+        SkContext_fontCacheLimit(self)
+    }
+    #[inline]
+    pub unsafe fn setFontCacheLimit(&mut self, bytes: usize) -> usize {
+        SkContext_setFontCacheLimit(self, bytes)
+    }
+    #[inline]
+    pub unsafe fn fontCacheUsed(&self) -> usize {
+        SkContext_fontCacheUsed(self)
+    }
+    #[inline]
+    pub unsafe fn fontCacheCountLimit(&self) -> ::core::ffi::c_int {
+        SkContext_fontCacheCountLimit(self)
+    }
+    #[inline]
+    pub unsafe fn setFontCacheCountLimit(
+        &mut self,
+        count: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int {
+        SkContext_setFontCacheCountLimit(self, count)
+    }
+    #[inline]
+    pub unsafe fn fontCacheCountUsed(&self) -> ::core::ffi::c_int {
+        SkContext_fontCacheCountUsed(self)
+    }
+    #[inline]
+    pub unsafe fn purgeFontCache(&mut self) {
+        SkContext_purgeFontCache(self)
+    }
+    #[inline]
+    pub unsafe fn purgePinnedFontCache(&mut self) {
+        SkContext_purgePinnedFontCache(self)
+    }
+    #[inline]
+    pub unsafe fn resourceCacheTotalBytesUsed(&self) -> usize {
+        SkContext_resourceCacheTotalBytesUsed(self)
+    }
+    #[inline]
+    pub unsafe fn resourceCacheTotalByteLimit(&self) -> usize {
+        SkContext_resourceCacheTotalByteLimit(self)
+    }
+    #[inline]
+    pub unsafe fn setResourceCacheTotalByteLimit(&mut self, newLimit: usize) -> usize {
+        SkContext_setResourceCacheTotalByteLimit(self, newLimit)
+    }
+    #[inline]
+    pub unsafe fn resourceCacheSingleAllocationByteLimit(&self) -> usize {
+        SkContext_resourceCacheSingleAllocationByteLimit(self)
+    }
+    #[inline]
+    pub unsafe fn setResourceCacheSingleAllocationByteLimit(&mut self, newLimit: usize) -> usize {
+        SkContext_setResourceCacheSingleAllocationByteLimit(self, newLimit)
+    }
+    #[inline]
+    pub unsafe fn purgeResourceCache(&mut self) {
+        SkContext_purgeResourceCache(self)
+    }
+    #[inline]
+    pub unsafe fn typefaceCacheCountLimit(&self) -> ::core::ffi::c_int {
+        SkContext_typefaceCacheCountLimit(self)
+    }
+    #[inline]
+    pub unsafe fn setTypefaceCacheCountLimit(
+        &mut self,
+        count: ::core::ffi::c_int,
+    ) -> ::core::ffi::c_int {
+        SkContext_setTypefaceCacheCountLimit(self, count)
+    }
+    #[inline]
+    pub unsafe fn dumpMemoryStatistics(&mut self, dump: *mut SkTraceMemoryDump) {
+        SkContext_dumpMemoryStatistics(self, dump)
     }
     #[inline]
     pub unsafe fn destruct(&mut self) {
@@ -13050,11 +13269,6 @@ impl SkExecutor {
     }
 }
 pub type SkFunctionalExecutor = SkExecutor;
-#[repr(C)]
-#[derive(Debug)]
-pub struct SkOpenTypeSVGDecoder {
-    _unused: [u8; 0],
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct SkGraphics {
@@ -13367,111 +13581,6 @@ const _: () = {
     ["Offset of field: SkContextOptions::fEnableCapture"]
         [::core::mem::offset_of!(SkContextOptions, fEnableCapture) - 88usize];
 };
-#[repr(C)]
-#[derive(Debug)]
-pub struct SkCaptureAsset {
-    _unused: [u8; 0],
-}
-#[repr(C)]
-#[derive(Debug)]
-pub struct skcpu_Recorder {
-    pub _base: SkRecorder,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of skcpu_Recorder"][::core::mem::size_of::<skcpu_Recorder>() - 24usize];
-    ["Alignment of skcpu_Recorder"][::core::mem::align_of::<skcpu_Recorder>() - 8usize];
-};
-unsafe extern "C" {
-    #[link_name = "\u{1}__ZN5skcpu8Recorder4TODOEv"]
-    pub fn skcpu_Recorder_TODO() -> *mut skcpu_Recorder;
-}
-unsafe extern "C" {
-    #[link_name = "\u{1}__ZN5skcpu8Recorder17makeBitmapSurfaceERK11SkImageInfomPK14SkSurfaceProps"]
-    pub fn skcpu_Recorder_makeBitmapSurface(
-        this: *mut skcpu_Recorder,
-        imageInfo: *const SkImageInfo,
-        rowBytes: usize,
-        surfaceProps: *const SkSurfaceProps,
-    ) -> sk_sp<SkSurface>;
-}
-unsafe extern "C" {
-    #[link_name = "\u{1}__ZN5skcpu8Recorder17makeBitmapSurfaceERK11SkImageInfoPK14SkSurfaceProps"]
-    pub fn skcpu_Recorder_makeBitmapSurface1(
-        this: *mut skcpu_Recorder,
-        imageInfo: *const SkImageInfo,
-        surfaceProps: *const SkSurfaceProps,
-    ) -> sk_sp<SkSurface>;
-}
-impl skcpu_Recorder {
-    #[inline]
-    pub unsafe fn TODO() -> *mut skcpu_Recorder {
-        skcpu_Recorder_TODO()
-    }
-    #[inline]
-    pub unsafe fn makeBitmapSurface(
-        &mut self,
-        imageInfo: *const SkImageInfo,
-        rowBytes: usize,
-        surfaceProps: *const SkSurfaceProps,
-    ) -> sk_sp<SkSurface> {
-        skcpu_Recorder_makeBitmapSurface(self, imageInfo, rowBytes, surfaceProps)
-    }
-    #[inline]
-    pub unsafe fn makeBitmapSurface1(
-        &mut self,
-        imageInfo: *const SkImageInfo,
-        surfaceProps: *const SkSurfaceProps,
-    ) -> sk_sp<SkSurface> {
-        skcpu_Recorder_makeBitmapSurface1(self, imageInfo, surfaceProps)
-    }
-}
-#[repr(C)]
-pub struct SkRecorder__bindgen_vtable(::core::ffi::c_void);
-#[repr(C)]
-#[derive(Debug)]
-pub struct SkRecorder {
-    pub vtable_: *const SkRecorder__bindgen_vtable,
-    pub fCapturedPictures: __BindgenOpaqueArray8<[u8; 16usize]>,
-}
-#[repr(i32)]
-#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
-pub enum SkRecorder_Type {
-    CPU = 0,
-    Ganesh = 1,
-    Graphite = 2,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of SkRecorder"][::core::mem::size_of::<SkRecorder>() - 24usize];
-    ["Alignment of SkRecorder"][::core::mem::align_of::<SkRecorder>() - 8usize];
-    ["Offset of field: SkRecorder::fCapturedPictures"]
-        [::core::mem::offset_of!(SkRecorder, fCapturedPictures) - 8usize];
-};
-unsafe extern "C" {
-    #[link_name = "\u{1}__ZN10SkRecorder4TODOEv"]
-    pub fn SkRecorder_TODO() -> *mut SkRecorder;
-}
-unsafe extern "C" {
-    #[link_name = "\u{1}__ZN10SkRecorderC2Ev"]
-    pub fn SkRecorder_SkRecorder(this: *mut SkRecorder);
-}
-impl SkRecorder {
-    #[inline]
-    pub unsafe fn TODO() -> *mut SkRecorder {
-        SkRecorder_TODO()
-    }
-    #[inline]
-    pub unsafe fn new() -> Self {
-        let mut __bindgen_tmp = ::core::mem::MaybeUninit::uninit();
-        SkRecorder_SkRecorder(__bindgen_tmp.as_mut_ptr());
-        __bindgen_tmp.assume_init()
-    }
-}
-unsafe extern "C" {
-    #[link_name = "\u{1}__ZN10SkRecorderD1Ev"]
-    pub fn SkRecorder_SkRecorder_destructor(this: *mut SkRecorder);
-}
 #[repr(C)]
 #[derive(Debug)]
 pub struct SkTDStorage {
@@ -14696,7 +14805,7 @@ const _: () = {
     ["Offset of field: SkPath::fIsVolatile"][::core::mem::offset_of!(SkPath, fIsVolatile) - 9usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkPath3RawE6SkSpanIK7SkPointES0_IK10SkPathVerbES0_IKfE14SkPathFillTypeb"]
+    #[link_name = "\u{1}__ZN6SkPath3RawE6SkSpanIK7SkPointLm18446744073709551615EES0_IK10SkPathVerbLm18446744073709551615EES0_IKfLm18446744073709551615EE14SkPathFillTypeb"]
     pub fn SkPath_Raw(
         pts: SkSpan<SkPoint>,
         verbs: SkSpan<SkPathVerb>,
@@ -14757,7 +14866,7 @@ unsafe extern "C" {
     ) -> SkPath;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkPath7PolygonE6SkSpanIK7SkPointEb14SkPathFillTypeb"]
+    #[link_name = "\u{1}__ZN6SkPath7PolygonE6SkSpanIK7SkPointLm18446744073709551615EEb14SkPathFillTypeb"]
     pub fn SkPath_Polygon(
         pts: SkSpan<SkPoint>,
         isClosed: bool,
@@ -14870,11 +14979,11 @@ unsafe extern "C" {
     pub fn SkPath_getPoint(this: *const SkPath, index: ::core::ffi::c_int) -> SkPoint;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkPath9getPointsE6SkSpanI7SkPointE"]
+    #[link_name = "\u{1}__ZNK6SkPath9getPointsE6SkSpanI7SkPointLm18446744073709551615EE"]
     pub fn SkPath_getPoints(this: *const SkPath, points: SkSpan<SkPoint>) -> usize;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkPath8getVerbsE6SkSpanIhE"]
+    #[link_name = "\u{1}__ZNK6SkPath8getVerbsE6SkSpanIhLm18446744073709551615EE"]
     pub fn SkPath_getVerbs(this: *const SkPath, verbs: SkSpan<u8>) -> usize;
 }
 unsafe extern "C" {
@@ -15587,14 +15696,14 @@ unsafe extern "C" {
     pub fn SkTypeface_isFixedPitch(this: *const SkTypeface) -> bool;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface26getVariationDesignPositionE6SkSpanIN15SkFontArguments17VariationPosition10CoordinateEE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface26getVariationDesignPositionE6SkSpanIN15SkFontArguments17VariationPosition10CoordinateELm18446744073709551615EE"]
     pub fn SkTypeface_getVariationDesignPosition(
         this: *const SkTypeface,
         coordinates: SkSpan<SkFontArguments_VariationPosition_Coordinate>,
     ) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface28getVariationDesignParametersE6SkSpanIN16SkFontParameters9Variation4AxisEE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface28getVariationDesignParametersE6SkSpanIN16SkFontParameters9Variation4AxisELm18446744073709551615EE"]
     pub fn SkTypeface_getVariationDesignParameters(
         this: *const SkTypeface,
         parameters: SkSpan<SkFontParameters_Variation_Axis>,
@@ -15647,7 +15756,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkTypeface>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface16unicharsToGlyphsE6SkSpanIKiES0_ItE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface16unicharsToGlyphsE6SkSpanIKiLm18446744073709551615EES0_ItLm18446744073709551615EE"]
     pub fn SkTypeface_unicharsToGlyphs(
         this: *const SkTypeface,
         unis: SkSpan<SkUnichar>,
@@ -15655,7 +15764,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface12textToGlyphsEPKvm14SkTextEncoding6SkSpanItE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface12textToGlyphsEPKvm14SkTextEncoding6SkSpanItLm18446744073709551615EE"]
     pub fn SkTypeface_textToGlyphs(
         this: *const SkTypeface,
         text: *const ::core::ffi::c_void,
@@ -15677,7 +15786,7 @@ unsafe extern "C" {
     pub fn SkTypeface_countTables(this: *const SkTypeface) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface13readTableTagsE6SkSpanIjE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface13readTableTagsE6SkSpanIjLm18446744073709551615EE"]
     pub fn SkTypeface_readTableTags(
         this: *const SkTypeface,
         tags: SkSpan<SkFontTableTag>,
@@ -15706,7 +15815,7 @@ unsafe extern "C" {
     pub fn SkTypeface_getUnitsPerEm(this: *const SkTypeface) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface25getKerningPairAdjustmentsE6SkSpanIKtES0_IiE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface25getKerningPairAdjustmentsE6SkSpanIKtLm18446744073709551615EES0_IiLm18446744073709551615EE"]
     pub fn SkTypeface_getKerningPairAdjustments(
         this: *const SkTypeface,
         glyphs: SkSpan<SkGlyphID>,
@@ -16009,7 +16118,7 @@ unsafe extern "C" {
     pub fn SkTypeface_onIsSyntheticOblique(this: *mut ::core::ffi::c_void) -> bool;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK10SkTypeface27onGetKerningPairAdjustmentsE6SkSpanIKtES0_IiE"]
+    #[link_name = "\u{1}__ZNK10SkTypeface27onGetKerningPairAdjustmentsE6SkSpanIKtLm18446744073709551615EES0_IiLm18446744073709551615EE"]
     pub fn SkTypeface_onGetKerningPairAdjustments(
         this: *mut ::core::ffi::c_void,
         arg1: SkSpan<SkGlyphID>,
@@ -16126,7 +16235,7 @@ unsafe extern "C" {
     pub fn SkFont_setSkewX(this: *mut SkFont, skewX: SkScalar);
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont12textToGlyphsEPKvm14SkTextEncoding6SkSpanItE"]
+    #[link_name = "\u{1}__ZNK6SkFont12textToGlyphsEPKvm14SkTextEncoding6SkSpanItLm18446744073709551615EE"]
     pub fn SkFont_textToGlyphs(
         this: *const SkFont,
         text: *const ::core::ffi::c_void,
@@ -16140,7 +16249,7 @@ unsafe extern "C" {
     pub fn SkFont_unicharToGlyph(this: *const SkFont, uni: SkUnichar) -> SkGlyphID;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont16unicharsToGlyphsE6SkSpanIKiES0_ItE"]
+    #[link_name = "\u{1}__ZNK6SkFont16unicharsToGlyphsE6SkSpanIKiLm18446744073709551615EES0_ItLm18446744073709551615EE"]
     pub fn SkFont_unicharsToGlyphs(
         this: *const SkFont,
         src: SkSpan<SkUnichar>,
@@ -16163,7 +16272,7 @@ unsafe extern "C" {
     pub fn SkFont_makeStrikeRef(this: *const SkFont) -> SkStrikeRef;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont15getWidthsBoundsE6SkSpanIKtES0_IfES0_I6SkRectEPK7SkPaint"]
+    #[link_name = "\u{1}__ZNK6SkFont15getWidthsBoundsE6SkSpanIKtLm18446744073709551615EES0_IfLm18446744073709551615EES0_I6SkRectLm18446744073709551615EEPK7SkPaint"]
     pub fn SkFont_getWidthsBounds(
         this: *const SkFont,
         glyphs: SkSpan<SkGlyphID>,
@@ -16173,7 +16282,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont6getPosE6SkSpanIKtES0_I7SkPointES3_"]
+    #[link_name = "\u{1}__ZNK6SkFont6getPosE6SkSpanIKtLm18446744073709551615EES0_I7SkPointLm18446744073709551615EES3_"]
     pub fn SkFont_getPos(
         this: *const SkFont,
         glyphs: SkSpan<SkGlyphID>,
@@ -16182,7 +16291,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont7getXPosE6SkSpanIKtES0_IfEf"]
+    #[link_name = "\u{1}__ZNK6SkFont7getXPosE6SkSpanIKtLm18446744073709551615EES0_IfLm18446744073709551615EEf"]
     pub fn SkFont_getXPos(
         this: *const SkFont,
         glyphs: SkSpan<SkGlyphID>,
@@ -16191,7 +16300,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont13getInterceptsE6SkSpanIKtES0_IK7SkPointEffPK7SkPaint"]
+    #[link_name = "\u{1}__ZNK6SkFont13getInterceptsE6SkSpanIKtLm18446744073709551615EES0_IK7SkPointLm18446744073709551615EEffPK7SkPaint"]
     pub fn SkFont_getIntercepts(
         this: *const SkFont,
         glyphs: SkSpan<SkGlyphID>,
@@ -16209,7 +16318,7 @@ unsafe extern "C" {
     ) -> __BindgenOpaqueArray8<[u8; 24usize]>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK6SkFont8getPathsE6SkSpanIKtEPFvPK6SkPathRK8SkMatrixPvES9_"]
+    #[link_name = "\u{1}__ZNK6SkFont8getPathsE6SkSpanIKtLm18446744073709551615EEPFvPK6SkPathRK8SkMatrixPvES9_"]
     pub fn SkFont_getPaths(
         this: *const SkFont,
         glyphIDs: SkSpan<SkGlyphID>,
@@ -17966,7 +18075,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkShader>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK15SkRuntimeEffect10makeShaderE5sk_spIK6SkDataE6SkSpanIKNS_8ChildPtrEEPK8SkMatrix"]
+    #[link_name = "\u{1}__ZNK15SkRuntimeEffect10makeShaderE5sk_spIK6SkDataE6SkSpanIKNS_8ChildPtrELm18446744073709551615EEPK8SkMatrix"]
     pub fn SkRuntimeEffect_makeShader1(
         this: *const SkRuntimeEffect,
         uniforms: sk_sp<SkData>,
@@ -17991,7 +18100,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkColorFilter>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK15SkRuntimeEffect15makeColorFilterE5sk_spIK6SkDataE6SkSpanIKNS_8ChildPtrEE"]
+    #[link_name = "\u{1}__ZNK15SkRuntimeEffect15makeColorFilterE5sk_spIK6SkDataE6SkSpanIKNS_8ChildPtrELm18446744073709551615EE"]
     pub fn SkRuntimeEffect_makeColorFilter2(
         this: *const SkRuntimeEffect,
         uniforms: sk_sp<SkData>,
@@ -17999,7 +18108,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkColorFilter>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK15SkRuntimeEffect11makeBlenderE5sk_spIK6SkDataE6SkSpanIKNS_8ChildPtrEE"]
+    #[link_name = "\u{1}__ZNK15SkRuntimeEffect11makeBlenderE5sk_spIK6SkDataE6SkSpanIKNS_8ChildPtrELm18446744073709551615EE"]
     pub fn SkRuntimeEffect_makeBlender(
         this: *const SkRuntimeEffect,
         uniforms: sk_sp<SkData>,
@@ -18330,7 +18439,7 @@ const _: () = {
     ["Alignment of SkMeshSpecification"][::core::mem::align_of::<SkMeshSpecification>() - 8usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN19SkMeshSpecification4MakeE6SkSpanIKNS_9AttributeEEmS0_IKNS_7VaryingEERK8SkStringS9_"]
+    #[link_name = "\u{1}__ZN19SkMeshSpecification4MakeE6SkSpanIKNS_9AttributeELm18446744073709551615EEmS0_IKNS_7VaryingELm18446744073709551615EERK8SkStringS9_"]
     pub fn SkMeshSpecification_Make(
         attributes: SkSpan<SkMeshSpecification_Attribute>,
         vertexStride: usize,
@@ -18340,7 +18449,7 @@ unsafe extern "C" {
     ) -> SkMeshSpecification_Result;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN19SkMeshSpecification4MakeE6SkSpanIKNS_9AttributeEEmS0_IKNS_7VaryingEERK8SkStringS9_5sk_spI12SkColorSpaceE"]
+    #[link_name = "\u{1}__ZN19SkMeshSpecification4MakeE6SkSpanIKNS_9AttributeELm18446744073709551615EEmS0_IKNS_7VaryingELm18446744073709551615EERK8SkStringS9_5sk_spI12SkColorSpaceE"]
     pub fn SkMeshSpecification_Make1(
         attributes: SkSpan<SkMeshSpecification_Attribute>,
         vertexStride: usize,
@@ -18351,7 +18460,7 @@ unsafe extern "C" {
     ) -> SkMeshSpecification_Result;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN19SkMeshSpecification4MakeE6SkSpanIKNS_9AttributeEEmS0_IKNS_7VaryingEERK8SkStringS9_5sk_spI12SkColorSpaceE11SkAlphaType"]
+    #[link_name = "\u{1}__ZN19SkMeshSpecification4MakeE6SkSpanIKNS_9AttributeELm18446744073709551615EEmS0_IKNS_7VaryingELm18446744073709551615EERK8SkStringS9_5sk_spI12SkColorSpaceE11SkAlphaType"]
     pub fn SkMeshSpecification_Make2(
         attributes: SkSpan<SkMeshSpecification_Attribute>,
         vertexStride: usize,
@@ -18548,7 +18657,7 @@ const _: () = {
     ["Alignment of SkMesh"][::core::mem::align_of::<SkMesh>() - 8usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkMesh4MakeE5sk_spI19SkMeshSpecificationENS_4ModeES0_INS_12VertexBufferEEmmS0_IK6SkDataE6SkSpanIN15SkRuntimeEffect8ChildPtrEERK6SkRect"]
+    #[link_name = "\u{1}__ZN6SkMesh4MakeE5sk_spI19SkMeshSpecificationENS_4ModeES0_INS_12VertexBufferEEmmS0_IK6SkDataE6SkSpanIN15SkRuntimeEffect8ChildPtrELm18446744073709551615EERK6SkRect"]
     pub fn SkMesh_Make(
         arg1: sk_sp<SkMeshSpecification>,
         arg2: SkMesh_Mode,
@@ -18561,7 +18670,7 @@ unsafe extern "C" {
     ) -> SkMesh_Result;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN6SkMesh11MakeIndexedE5sk_spI19SkMeshSpecificationENS_4ModeES0_INS_12VertexBufferEEmmS0_INS_11IndexBufferEEmmS0_IK6SkDataE6SkSpanIN15SkRuntimeEffect8ChildPtrEERK6SkRect"]
+    #[link_name = "\u{1}__ZN6SkMesh11MakeIndexedE5sk_spI19SkMeshSpecificationENS_4ModeES0_INS_12VertexBufferEEmmS0_INS_11IndexBufferEEmmS0_IK6SkDataE6SkSpanIN15SkRuntimeEffect8ChildPtrELm18446744073709551615EERK6SkRect"]
     pub fn SkMesh_MakeIndexed(
         arg1: sk_sp<SkMeshSpecification>,
         arg2: SkMesh_Mode,
@@ -18758,6 +18867,10 @@ unsafe extern "C" {
     pub fn SkRRect_inset(this: *const SkRRect, dx: SkScalar, dy: SkScalar, dst: *mut SkRRect);
 }
 unsafe extern "C" {
+    #[link_name = "\u{1}__ZN7SkRRect6offsetEff"]
+    pub fn SkRRect_offset(this: *mut SkRRect, dx: SkScalar, dy: SkScalar);
+}
+unsafe extern "C" {
     #[link_name = "\u{1}__ZNK7SkRRect8containsERK7SkPoint"]
     pub fn SkRRect_contains(this: *const SkRRect, point: *const SkPoint) -> bool;
 }
@@ -18828,6 +18941,10 @@ impl SkRRect {
     #[inline]
     pub unsafe fn inset(&self, dx: SkScalar, dy: SkScalar, dst: *mut SkRRect) {
         SkRRect_inset(self, dx, dy, dst)
+    }
+    #[inline]
+    pub unsafe fn offset(&mut self, dx: SkScalar, dy: SkScalar) {
+        SkRRect_offset(self, dx, dy)
     }
     #[inline]
     pub unsafe fn contains(&self, point: *const SkPoint) -> bool {
@@ -19134,7 +19251,7 @@ unsafe extern "C" {
     pub fn SkPathBuilder_close(this: *mut SkPathBuilder) -> *mut SkPathBuilder;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN13SkPathBuilder10polylineToE6SkSpanIK7SkPointE"]
+    #[link_name = "\u{1}__ZN13SkPathBuilder10polylineToE6SkSpanIK7SkPointLm18446744073709551615EE"]
     pub fn SkPathBuilder_polylineTo(
         this: *mut SkPathBuilder,
         pts: SkSpan<SkPoint>,
@@ -19261,7 +19378,7 @@ unsafe extern "C" {
     ) -> *mut SkPathBuilder;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN13SkPathBuilder10addPolygonE6SkSpanIK7SkPointEb"]
+    #[link_name = "\u{1}__ZN13SkPathBuilder10addPolygonE6SkSpanIK7SkPointLm18446744073709551615EEb"]
     pub fn SkPathBuilder_addPolygon(
         this: *mut SkPathBuilder,
         pts: SkSpan<SkPoint>,
@@ -20429,7 +20546,7 @@ unsafe extern "C" {
     pub fn SkRegion_setRect(this: *mut SkRegion, rect: *const SkIRect) -> bool;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN8SkRegion8setRectsE6SkSpanIK7SkIRectE"]
+    #[link_name = "\u{1}__ZN8SkRegion8setRectsE6SkSpanIK7SkIRectLm18446744073709551615EE"]
     pub fn SkRegion_setRects(this: *mut SkRegion, rects: SkSpan<SkIRect>) -> bool;
 }
 unsafe extern "C" {
@@ -21236,7 +21353,7 @@ const _: () = {
         [::core::mem::offset_of!(SkStrikeRef, fStrikeToSourceScale) - 8usize];
 };
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK11SkStrikeRef9getWidthsE6SkSpanIKtES0_IfE"]
+    #[link_name = "\u{1}__ZNK11SkStrikeRef9getWidthsE6SkSpanIKtLm18446744073709551615EES0_IfLm18446744073709551615EE"]
     pub fn SkStrikeRef_getWidths(
         this: *const SkStrikeRef,
         glyphs: SkSpan<SkGlyphID>,
@@ -21259,7 +21376,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZNK11SkStrikeRef15getWidthsBoundsE6SkSpanIKtES0_IfES0_I6SkRectE"]
+    #[link_name = "\u{1}__ZNK11SkStrikeRef15getWidthsBoundsE6SkSpanIKtLm18446744073709551615EES0_IfLm18446744073709551615EES0_I6SkRectLm18446744073709551615EE"]
     pub fn SkStrikeRef_getWidthsBounds(
         this: *const SkStrikeRef,
         glyphs: SkSpan<SkGlyphID>,
@@ -22274,7 +22391,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkTextBlob>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN10SkTextBlob16MakeFromPosTextHEPKvm6SkSpanIKfEfRK6SkFont14SkTextEncoding"]
+    #[link_name = "\u{1}__ZN10SkTextBlob16MakeFromPosTextHEPKvm6SkSpanIKfLm18446744073709551615EEfRK6SkFont14SkTextEncoding"]
     pub fn SkTextBlob_MakeFromPosTextH(
         text: *const ::core::ffi::c_void,
         byteLength: usize,
@@ -22285,7 +22402,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkTextBlob>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN10SkTextBlob15MakeFromPosTextEPKvm6SkSpanIK7SkPointERK6SkFont14SkTextEncoding"]
+    #[link_name = "\u{1}__ZN10SkTextBlob15MakeFromPosTextEPKvm6SkSpanIK7SkPointLm18446744073709551615EERK6SkFont14SkTextEncoding"]
     pub fn SkTextBlob_MakeFromPosText(
         text: *const ::core::ffi::c_void,
         byteLength: usize,
@@ -22295,7 +22412,7 @@ unsafe extern "C" {
     ) -> sk_sp<SkTextBlob>;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN10SkTextBlob15MakeFromRSXformEPKvm6SkSpanIK9SkRSXformERK6SkFont14SkTextEncoding"]
+    #[link_name = "\u{1}__ZN10SkTextBlob15MakeFromRSXformEPKvm6SkSpanIK9SkRSXformLm18446744073709551615EERK6SkFont14SkTextEncoding"]
     pub fn SkTextBlob_MakeFromRSXform(
         text: *const ::core::ffi::c_void,
         byteLength: usize,
@@ -22909,7 +23026,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN5SkPDF13AttributeList16appendFloatArrayEPKcS2_6SkSpanIKfE"]
+    #[link_name = "\u{1}__ZN5SkPDF13AttributeList16appendFloatArrayEPKcS2_6SkSpanIKfLm18446744073709551615EE"]
     pub fn SkPDF_AttributeList_appendFloatArray(
         this: *mut SkPDF_AttributeList,
         owner: *const ::core::ffi::c_char,
@@ -22918,7 +23035,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN5SkPDF13AttributeList17appendNodeIdArrayEPKcS2_6SkSpanIKiE"]
+    #[link_name = "\u{1}__ZN5SkPDF13AttributeList17appendNodeIdArrayEPKcS2_6SkSpanIKiLm18446744073709551615EE"]
     pub fn SkPDF_AttributeList_appendNodeIdArray(
         this: *mut SkPDF_AttributeList,
         owner: *const ::core::ffi::c_char,
@@ -24324,6 +24441,13 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn C_SkDocument_Types(arg1: *mut SkDocument);
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct SkSpan<T> {
+    pub _phantom_0: ::core::marker::PhantomData<::core::cell::UnsafeCell<T>>,
+    pub fPtr: *mut T,
+    pub fSize: usize,
+}
 unsafe extern "C" {
     pub fn C_SkContextOptions_Construct(uninitialized: *mut SkContextOptions);
 }
@@ -24335,6 +24459,12 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn C_SkContext_delete(self_: *mut SkContext);
+}
+unsafe extern "C" {
+    pub fn C_SkContext_makeRecorder(
+        self_: *mut SkContext,
+        backend: SkContext_BackendSelection,
+    ) -> *mut SkRecorder;
 }
 unsafe extern "C" {
     pub fn C_SkBlender_Mode(mode: SkBlendMode) -> *mut SkBlender;
@@ -26549,9 +26679,6 @@ unsafe extern "C" {
     pub fn C_SkRecorder_type(self_: *const SkRecorder, ty: *mut SkRecorder_Type);
 }
 unsafe extern "C" {
-    pub fn C_SkRecorder_cpuRecorder(self_: *mut SkRecorder) -> *mut skcpu_Recorder;
-}
-unsafe extern "C" {
     pub fn C_SkIRect_isEmpty(self_: *const SkIRect) -> bool;
 }
 unsafe extern "C" {
@@ -28010,6 +28137,23 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn C_SkParsePath_FromSVGString(str_: *const ::core::ffi::c_char, out: *mut SkPath) -> bool;
 }
+unsafe extern "C" {
+    pub fn C_RustPaintFilterCanvas_new(
+        target: *mut SkCanvas,
+        filter: *mut ::core::ffi::c_void,
+        onFilter: ::core::option::Option<
+            unsafe extern "C" fn(arg1: *mut ::core::ffi::c_void, arg2: *mut SkPaint) -> bool,
+        >,
+        onDrawAnnotation: ::core::option::Option<
+            unsafe extern "C" fn(
+                arg1: *mut ::core::ffi::c_void,
+                arg2: *const SkRect,
+                arg3: *const ::core::ffi::c_char,
+                arg4: *mut SkData,
+            ),
+        >,
+    ) -> *mut SkCanvas;
+}
 #[repr(C)]
 #[derive(Debug)]
 pub struct RustStream {
@@ -28367,12 +28511,12 @@ pub struct GrBackendFormatData {
 }
 #[repr(C)]
 #[derive(Debug)]
-pub struct GrBackendTextureData {
+pub struct GrBackendRenderTargetData {
     _unused: [u8; 0],
 }
 #[repr(C)]
 #[derive(Debug)]
-pub struct GrBackendRenderTargetData {
+pub struct GrBackendTextureData {
     _unused: [u8; 0],
 }
 #[repr(C)]
@@ -29164,12 +29308,6 @@ unsafe extern "C" {
     pub fn GrRecordingContext_asRecorder(this: *mut GrRecordingContext) -> *mut SkRecorder;
 }
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN18GrRecordingContext15makeCPURecorderEv"]
-    pub fn GrRecordingContext_makeCPURecorder(
-        this: *mut GrRecordingContext,
-    ) -> __BindgenOpaqueArray8<[u8; 8usize]>;
-}
-unsafe extern "C" {
     #[link_name = "\u{1}__ZN18GrRecordingContext14drawingManagerEv"]
     pub fn GrRecordingContext_drawingManager(
         this: *mut GrRecordingContext,
@@ -29252,10 +29390,6 @@ impl GrRecordingContext {
     #[inline]
     pub unsafe fn asRecorder(&mut self) -> *mut SkRecorder {
         GrRecordingContext_asRecorder(self)
-    }
-    #[inline]
-    pub unsafe fn makeCPURecorder(&mut self) -> __BindgenOpaqueArray8<[u8; 8usize]> {
-        GrRecordingContext_makeCPURecorder(self)
     }
     #[inline]
     pub unsafe fn drawingManager(&mut self) -> *mut GrDrawingManager {
@@ -34528,11 +34662,6 @@ unsafe extern "C" {
         self_: *const GrRecordingContext,
         colorType: SkColorType,
     ) -> ::core::ffi::c_int;
-}
-unsafe extern "C" {
-    pub fn C_GrRecordingContext_makeCPURecorder(
-        self_: *mut GrRecordingContext,
-    ) -> *mut skcpu_Recorder;
 }
 unsafe extern "C" {
     pub fn C_GrDirectContext_flushAndSubmit(
@@ -42070,6 +42199,9 @@ unsafe extern "C" {
         device: WGPUDevice,
         queue: WGPUQueue,
     );
+}
+unsafe extern "C" {
+    pub fn C_DawnBackendContext_setNonYielding(self_: *mut skgpu_graphite_DawnBackendContext);
 }
 unsafe extern "C" {
     pub fn C_DawnBackendContext_destruct(self_: *mut skgpu_graphite_DawnBackendContext);
@@ -54102,6 +54234,20 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
+    ["Size of template specialization: sk_sp_open0_SkCaptureAsset_close0"]
+        [::core::mem::size_of::<sk_sp<SkCaptureAsset>>() - 8usize];
+    ["Align of template specialization: sk_sp_open0_SkCaptureAsset_close0"]
+        [::core::mem::align_of::<sk_sp<SkCaptureAsset>>() - 8usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of template specialization: std_default_delete_open0_SkRecorder_close0"]
+        [::core::mem::size_of::<std_default_delete>() - 1usize];
+    ["Align of template specialization: std_default_delete_open0_SkRecorder_close0"]
+        [::core::mem::align_of::<std_default_delete>() - 1usize];
+};
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
     ["Size of template specialization: sk_sp_open0_SkCaptureManager_close0"]
         [::core::mem::size_of::<sk_sp<SkCaptureManager>>() - 8usize];
     ["Align of template specialization: sk_sp_open0_SkCaptureManager_close0"]
@@ -54109,10 +54255,10 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of template specialization: sk_sp_open0_SkSharedContext_close0"]
-        [::core::mem::size_of::<sk_sp<SkSharedContext>>() - 8usize];
-    ["Align of template specialization: sk_sp_open0_SkSharedContext_close0"]
-        [::core::mem::align_of::<sk_sp<SkSharedContext>>() - 8usize];
+    ["Size of template specialization: sk_sp_open0_SkSharedState_close0"]
+        [::core::mem::size_of::<sk_sp<SkSharedState>>() - 8usize];
+    ["Align of template specialization: sk_sp_open0_SkSharedState_close0"]
+        [::core::mem::align_of::<sk_sp<SkSharedState>>() - 8usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -54124,10 +54270,10 @@ const _: () = {
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     [
-        "Size of template specialization: SkExecutorBase_open0__bindgen_ty_id_393971_open1__bindgen_ty_id_393968_close1_close0",
+        "Size of template specialization: SkExecutorBase_open0__bindgen_ty_id_395413_open1__bindgen_ty_id_395410_close1_close0",
     ][::core::mem::size_of::<SkExecutorBase>() - 8usize];
     [
-        "Align of template specialization: SkExecutorBase_open0__bindgen_ty_id_393971_open1__bindgen_ty_id_393968_close1_close0",
+        "Align of template specialization: SkExecutorBase_open0__bindgen_ty_id_395413_open1__bindgen_ty_id_395410_close1_close0",
     ][::core::mem::align_of::<SkExecutorBase>() - 8usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
@@ -54164,27 +54310,6 @@ const _: () = {
         [::core::mem::size_of::<std_default_delete>() - 1usize];
     ["Align of template specialization: std_default_delete_open0_SkEventTracer_close0"]
         [::core::mem::align_of::<std_default_delete>() - 1usize];
-};
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of template specialization: sk_sp_open0_SkCaptureAsset_close0"]
-        [::core::mem::size_of::<sk_sp<SkCaptureAsset>>() - 8usize];
-    ["Align of template specialization: sk_sp_open0_SkCaptureAsset_close0"]
-        [::core::mem::align_of::<sk_sp<SkCaptureAsset>>() - 8usize];
-};
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of template specialization: sk_sp_open0_SkSurface_close0"]
-        [::core::mem::size_of::<sk_sp<SkSurface>>() - 8usize];
-    ["Align of template specialization: sk_sp_open0_SkSurface_close0"]
-        [::core::mem::align_of::<sk_sp<SkSurface>>() - 8usize];
-};
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of template specialization: sk_sp_open0_SkSurface_close0"]
-        [::core::mem::size_of::<sk_sp<SkSurface>>() - 8usize];
-    ["Align of template specialization: sk_sp_open0_SkSurface_close0"]
-        [::core::mem::align_of::<sk_sp<SkSurface>>() - 8usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -56356,13 +56481,6 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of template specialization: std_default_delete_open0_skcpu_Recorder_close0"]
-        [::core::mem::size_of::<std_default_delete>() - 1usize];
-    ["Align of template specialization: std_default_delete_open0_skcpu_Recorder_close0"]
-        [::core::mem::align_of::<std_default_delete>() - 1usize];
-};
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
     ["Size of template specialization: std_default_delete_open0_SkArenaAlloc_close0"]
         [::core::mem::size_of::<std_default_delete>() - 1usize];
     ["Align of template specialization: std_default_delete_open0_SkArenaAlloc_close0"]
@@ -56625,16 +56743,16 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of template specialization: std_default_delete_open0_skgpu_graphite_Recorder_close0"]
+    ["Size of template specialization: std_default_delete_open0_SkRecorder_close0"]
         [::core::mem::size_of::<std_default_delete>() - 1usize];
-    ["Align of template specialization: std_default_delete_open0_skgpu_graphite_Recorder_close0"]
+    ["Align of template specialization: std_default_delete_open0_SkRecorder_close0"]
         [::core::mem::align_of::<std_default_delete>() - 1usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of template specialization: std_default_delete_open0_skcpu_Recorder_close0"]
+    ["Size of template specialization: std_default_delete_open0_skgpu_graphite_Recorder_close0"]
         [::core::mem::size_of::<std_default_delete>() - 1usize];
-    ["Align of template specialization: std_default_delete_open0_skcpu_Recorder_close0"]
+    ["Align of template specialization: std_default_delete_open0_skgpu_graphite_Recorder_close0"]
         [::core::mem::align_of::<std_default_delete>() - 1usize];
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]

@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.87"
 name = "skia-bindings"
-version = "0.158.0"
+version = "0.159.0"
 authors = [
     "LongYinan <lynweklm@gmail.com>",
     "Armin Sander <armin@replicator.org>",
@@ -26,6 +26,7 @@ include = [
     "build.rs",
     "build_support.rs",
     "build_support/**/*.rs",
+    "dawn/**/*",
     "src/**/*.h",
     "src/**/*.cpp",
     "src/*.rs",
@@ -56,10 +57,7 @@ license = "MIT"
 repository = "https://github.com/rust-skia/rust-skia"
 
 [package.metadata]
-skia = "m158.4"
-dawn = "1716e88cc9e58398fab5d4473f7f2e858667b677"
-jinja2 = "c3027d884967773057bf74b957e3fea87e5df4d7"
-markupsafe = "4256084ae14175d38a3ff7d739dca83ae49ccec6"
+skia = "m159.1"
 
 [features]
 binary-cache = [
@@ -75,6 +73,7 @@ default = [
 egl = []
 embed-freetype = []
 embed-icudtl = []
+freetype-alongside-native = []
 freetype-woff2 = []
 ganesh = []
 gl = []
@@ -120,6 +119,11 @@ optional = true
 
 [dev-dependencies.bindgen]
 version = "0.73.2"
+features = [
+    "logging",
+    "runtime",
+]
+default-features = false
 
 [dev-dependencies.cc]
 version = "1.1.28"
@@ -149,6 +153,11 @@ version = "1.0.3"
 
 [build-dependencies.bindgen]
 version = "0.73.2"
+features = [
+    "logging",
+    "runtime",
+]
+default-features = false
 
 [build-dependencies.cc]
 version = "1.1.28"
@@ -177,3 +186,10 @@ optional = true
 
 [build-dependencies.toml]
 version = "1.0.3"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.web-sys]
+version = "0.3"
+features = [
+    "Performance",
+    "console",
+]

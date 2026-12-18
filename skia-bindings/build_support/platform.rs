@@ -1,6 +1,8 @@
 //! All the configuration settings that can be resolved statically for a platform target. From the
 //! environment, and current build configurations.
 
+use std::path::PathBuf;
+
 use self::prelude::quote;
 use super::{
     cargo::{self, Target},
@@ -14,33 +16,63 @@ pub mod alpine;
 pub mod android;
 mod apple;
 pub mod emscripten;
+pub mod freebsd;
 mod generic;
 pub mod ios;
 pub mod linux;
 pub mod macos;
 mod ohos;
 pub mod visionos;
+pub mod wasm32_unknown_unknown;
 mod windows;
 
 /// Returns the list of redundant features for the given platform.
 ///
 /// It currently only checks for freetype dependent features.
 pub fn redundant_features(features: &Features, target: &Target) -> Features {
-    let mut redundant = Features::default();
+    use feature::{EMBED_FREETYPE, FREETYPE_ALONGSIDE_NATIVE, FREETYPE_WOFF2};
 
-    if !uses_freetype(target) {
-        for ft_specific in feature::FREETYPE_SPECIFIC {
-            if features[ft_specific] {
-                redundant += ft_specific
-            }
+    let ignored: &[&'static str] = match details(target).freetype_build() {
+        // FreeType is built anyway.
+        FreeTypeBuild::Always => &[FREETYPE_ALONGSIDE_NATIVE],
+        // FreeType next to a native font backend is always embedded.
+        FreeTypeBuild::Optional if builds_freetype_alongside_native(target, features) => {
+            &[EMBED_FREETYPE]
+        }
+        FreeTypeBuild::Optional => feature::FREETYPE_SPECIFIC,
+        FreeTypeBuild::Never => &[EMBED_FREETYPE, FREETYPE_WOFF2, FREETYPE_ALONGSIDE_NATIVE],
+    };
+
+    let mut redundant = Features::default();
+    for &name in ignored {
+        if features[name] {
+            redundant += name;
         }
     }
-
     redundant
 }
 
-pub fn uses_freetype(target: &Target) -> bool {
-    details(target).uses_freetype()
+/// Whether Skia is built with FreeType for the target and features.
+pub fn uses_freetype(target: &Target, features: &Features) -> bool {
+    details(target).freetype_build() == FreeTypeBuild::Always
+        || builds_freetype_alongside_native(target, features)
+}
+
+/// Whether `freetype-alongside-native` builds FreeType next to the native font backend of the
+/// target.
+pub fn builds_freetype_alongside_native(target: &Target, features: &Features) -> bool {
+    details(target).freetype_build() == FreeTypeBuild::Optional
+        && features[feature::FREETYPE_ALONGSIDE_NATIVE]
+}
+
+/// Runs the target platform's preparations for the build script. Call it once, before anything
+/// loads libclang, because a platform may select the libclang that bindgen uses, and before the
+/// build script starts any thread, because a platform may set environment variables.
+pub fn prepare_build(target: &Target, features: &Features) {
+    // `src/wasm_libc.rs` is compiled under this configuration name. rustc checks the name on
+    // every target, so every target declares it.
+    println!("cargo:rustc-check-cfg=cfg(skia_wasm_libc)");
+    details(target).prepare_build(features);
 }
 
 pub fn gn_args(config: &BuildConfiguration, mut builder: GnArgsBuilder) -> Vec<(String, String)> {
@@ -53,12 +85,20 @@ pub struct BindgenAndCCArgs {
     pub shared_args: Vec<String>,
     pub bindgen_only_args: Vec<String>,
     pub target_override: Option<String>,
+    /// See [`BindgenArgsBuilder::skip_include_path_detection`].
+    pub detect_include_paths: bool,
 }
 
 pub fn bindgen_and_cc_args(target: &Target, sysroot: Option<&str>) -> BindgenAndCCArgs {
     let mut builder = BindgenArgsBuilder::new(sysroot);
     details(target).bindgen_args(target, &mut builder);
     builder.into_bindgen_and_cc_args()
+}
+
+/// Lets the target platform choose the compiler of the bindings, or add flags that only the
+/// compiler needs and bindgen does not.
+pub fn configure_cc(target: &Target, cc_build: &mut cc::Build) {
+    details(target).configure_cc(cc_build);
 }
 
 pub fn link_libraries(features: &Features, target: &Target) -> Vec<String> {
@@ -73,9 +113,23 @@ pub fn filter_features(
     details(target).filter_platform_features(use_system_libraries, features)
 }
 
+/// When a platform's Skia build includes FreeType, the font rasterizer that Linux, Android and
+/// WebAssembly use.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum FreeTypeBuild {
+    /// Skia renders text with FreeType.
+    Always,
+    /// The platform renders text natively, for example with CoreText or DirectWrite. The feature
+    /// `freetype-alongside-native` builds FreeType next to it, for `FontMgr::custom_empty()`.
+    Optional,
+    /// Skia is built without FreeType.
+    Never,
+}
+
 pub trait PlatformDetails {
-    /// We need this information relatively early on to help parameterizing GN.
-    fn uses_freetype(&self) -> bool;
+    /// The platform's FreeType policy, which decides `skia_use_freetype` and which FreeType
+    /// features are redundant.
+    fn freetype_build(&self) -> FreeTypeBuild;
 
     /// Whether the platform supplies its own compiler tools (`cc`/`cxx`/`ar`)
     /// through `gn_args`. When `true`, the default compiler tools derived from
@@ -85,8 +139,23 @@ pub trait PlatformDetails {
         false
     }
 
+    /// The gn command to run when this platform is the build host and `SKIA_GN_COMMAND` is unset.
+    /// `None` downloads Skia's gn with `bin/fetch-gn`.
+    fn host_gn_command(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Prepares the build script for the platform, for example by checking `features`, linking a
+    /// runtime, or setting environment variables that later steps read. Runs once, before Skia is
+    /// built or bound, and before the build script starts any thread.
+    fn prepare_build(&self, _features: &Features) {}
+
     fn gn_args(&self, config: &BuildConfiguration, builder: &mut GnArgsBuilder);
     fn bindgen_args(&self, _target: &Target, _builder: &mut BindgenArgsBuilder) {}
+
+    /// Configures the `cc` build of the bindings beyond the arguments that it shares with bindgen.
+    fn configure_cc(&self, _cc_build: &mut cc::Build) {}
+
     fn link_libraries(&self, features: &Features) -> Vec<String>;
     fn filter_platform_features(
         &self,
@@ -101,10 +170,17 @@ pub fn provides_tools(target: &Target) -> bool {
     details(target).provides_tools()
 }
 
+/// The gn command the build host supplies when `SKIA_GN_COMMAND` is unset. gn runs on the build
+/// host, so this asks the host's platform, not the target's.
+pub fn host_gn_command() -> Option<PathBuf> {
+    details(&cargo::host()).host_gn_command()
+}
+
 fn details(target: &Target) -> &dyn PlatformDetails {
     let host = cargo::host();
     match target.as_strs() {
         ("wasm32", "unknown", "emscripten", _) => &emscripten::Emscripten,
+        ("wasm32", "unknown", "unknown", _) => &wasm32_unknown_unknown::Wasm32UnknownUnknown,
         (_, "linux", "android", _) | (_, "linux", "androideabi", _) => &android::Android,
         (_, "apple", "darwin", _) => &macos::MacOs,
         (_, "apple", "ios", _) => &ios::Ios,
@@ -114,6 +190,7 @@ fn details(target: &Target) -> &dyn PlatformDetails {
         (_, "unknown", "linux", Some("ohos")) => &ohos::OpenHarmony,
         (_, "unknown", "linux", Some("musl")) => &alpine::Musl,
         (_, _, "linux", _) => &linux::Linux,
+        (_, _, "freebsd", _) => &freebsd::FreeBsd,
         _ => &generic::Generic,
     }
 }
@@ -122,18 +199,25 @@ fn details(target: &Target) -> &dyn PlatformDetails {
 pub struct GnArgsBuilder {
     target_arch: String,
     target_str: Option<String>,
+    /// The target's sysroot, `None` when the build uses the compiler's default.
+    sysroot: Option<String>,
     gn_args: Vec<(String, String)>,
     skia_cflags: Vec<String>,
 }
 
 impl GnArgsBuilder {
-    pub fn new(target: &Target) -> Self {
+    pub fn new(target: &Target, sysroot: Option<&str>) -> Self {
         Self {
             target_arch: target.architecture.clone(),
             target_str: Some(target.to_string()),
+            sysroot: sysroot.map(Into::into),
             gn_args: Vec::default(),
             skia_cflags: Vec::default(),
         }
+    }
+
+    pub fn sysroot(&self) -> Option<&str> {
+        self.sysroot.as_deref()
     }
 
     /// Overwrite the default target.
@@ -213,6 +297,7 @@ pub struct BindgenArgsBuilder {
     shared_args: Vec<String>,
     bindgen_only_args: Vec<String>,
     target_override: Option<String>,
+    detect_include_paths: bool,
 }
 
 impl BindgenArgsBuilder {
@@ -223,6 +308,7 @@ impl BindgenArgsBuilder {
             shared_args: Vec::new(),
             bindgen_only_args: Vec::new(),
             target_override: None,
+            detect_include_paths: true,
         }
     }
 
@@ -270,17 +356,23 @@ impl BindgenArgsBuilder {
             shared_args: self.shared_args,
             bindgen_only_args: self.bindgen_only_args,
             target_override: self.target_override,
+            detect_include_paths: self.detect_include_paths,
         }
     }
 
     pub fn override_target(&mut self, target: &str) {
         self.target_override = Some(target.to_owned());
     }
+
+    /// Keeps bindgen from adding the include directories of the `clang` executable it finds.
+    pub fn skip_include_path_detection(&mut self) {
+        self.detect_include_paths = false;
+    }
 }
 
 pub mod prelude {
     pub use self::{cargo::Target, skia::BuildConfiguration};
-    pub use super::{BindgenArgsBuilder, GnArgsBuilder, PlatformDetails};
+    pub use super::{BindgenArgsBuilder, FreeTypeBuild, GnArgsBuilder, PlatformDetails};
     pub use crate::build_support::{cargo, clang, features::Features, features::feature, skia};
 
     pub fn quote(s: &str) -> String {

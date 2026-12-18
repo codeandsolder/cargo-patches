@@ -36,7 +36,6 @@
 #include "include/core/SkColorTable.h"
 #include "include/core/SkContext.h"
 #include "include/core/SkContextOptions.h"
-#include "include/cpu/Recorder.h"
 #include "include/core/SkContourMeasure.h"
 #include "include/core/SkCoverageMode.h"
 #include "include/core/SkCubicMap.h"
@@ -126,6 +125,7 @@
 #include "include/utils/SkCustomTypeface.h"
 #include "include/utils/SkNullCanvas.h"
 #include "include/utils/SkOrderedFontMgr.h"
+#include "include/utils/SkPaintFilterCanvas.h"
 #include "include/utils/SkParsePath.h"
 #include "include/utils/SkShadowUtils.h"
 #include "include/utils/SkTextUtils.h"
@@ -325,6 +325,20 @@ extern "C" void C_Core_Types(
 extern "C" void C_SkDocument_Types(SkDocument*) {}
 
 //
+// core/SkSpan.h
+//
+
+// bindgen cannot represent SkSpan's templated base class, so this gives it the layout of a
+// dynamic-extent SkSpan (with SK_USE_LEGACY_SKSPAN). bindgen's layout tests check its size, and
+// `data::tests::share_subset` its member order.
+/// <div rustbindgen replaces="SkSpan"></div>
+template <typename T>
+class SkSpanReplacement {
+    T* fPtr;
+    size_t fSize;
+};
+
+//
 // core/SkContext.h, core/SkContextOptions.h, core/RasterContext.h
 //
 
@@ -342,6 +356,11 @@ extern "C" SkContext* C_SkContexts_MakeRaster(const SkContextOptions& options) {
 
 extern "C" void C_SkContext_delete(SkContext* self) {
     delete self;
+}
+
+// The Graphite recorder options stay at their default, because no caller passes them yet.
+extern "C" SkRecorder* C_SkContext_makeRecorder(SkContext* self, SkContext::BackendSelection backend) {
+    return self->makeRecorder(backend).release();
 }
 
 //
@@ -2780,10 +2799,6 @@ extern "C" void C_SkRecorder_type(const SkRecorder* self, SkRecorder::Type* ty) 
     *ty = self->type();
 }
 
-extern "C" skcpu::Recorder* C_SkRecorder_cpuRecorder(SkRecorder* self) {
-    return self->cpuRecorder();
-}
-
 //
 // core/SkRect.h
 //
@@ -4467,6 +4482,49 @@ extern "C" void C_SkParsePath_ToSVGString(const SkPath* self, SkString* uninitia
 extern "C" bool C_SkParsePath_FromSVGString(const char* str, SkPath* out) {
     if (auto res = SkParsePath::FromSVGString(str)) { new (out) SkPath(); out->swap(*res); return true; }
     return false;
+}
+
+//
+// SkPaintFilterCanvas <-> Rust PaintFilter interop
+//
+
+class RustPaintFilterCanvas : public SkPaintFilterCanvas {
+    void *m_filter;
+    bool (*m_onFilter)(void *, SkPaint *);
+    void (*m_onDrawAnnotation)(void *, const SkRect *, const char *, SkData *);
+
+public:
+    RustPaintFilterCanvas(
+        SkCanvas *target,
+        void *filter,
+        bool (*onFilter)(void *, SkPaint *),
+        void (*onDrawAnnotation)(void *, const SkRect *, const char *, SkData *)
+    ) :
+        SkPaintFilterCanvas(target),
+        m_filter(filter),
+        m_onFilter(onFilter),
+        m_onDrawAnnotation(onDrawAnnotation)
+    {}
+
+protected:
+    bool onFilter(SkPaint &paint) const override {
+        return (this->m_onFilter)(this->m_filter, &paint);
+    }
+
+    void onDrawAnnotation(const SkRect &rect, const char key[], SkData *value) override {
+        (this->m_onDrawAnnotation)(this->m_filter, &rect, key, value);
+        // Still forward it to the target, which is what SkPaintFilterCanvas does on its own.
+        SkPaintFilterCanvas::onDrawAnnotation(rect, key, value);
+    }
+};
+
+extern "C" SkCanvas* C_RustPaintFilterCanvas_new(
+    SkCanvas *target,
+    void *filter,
+    bool (*onFilter)(void *, SkPaint *),
+    void (*onDrawAnnotation)(void *, const SkRect *, const char *, SkData *)
+) {
+    return new RustPaintFilterCanvas(target, filter, onFilter, onDrawAnnotation);
 }
 
 //
