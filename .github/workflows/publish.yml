@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: codeandsolder/ci-workflows
-          ref: 5e46d9311188d67ea9110e1b9e5eaf4cff22ab74 # ci-release
+          ref: 40ece87f7a2c127f4842e1cacb83447424e640f0 # ci-release
           path: .ci-workflows-quarantine
           persist-credentials: false
           sparse-checkout: policy-wasm
@@ -45,16 +45,16 @@ jobs:
           fi
           bash scripts/quarantine-sources.sh .ci-workflows-quarantine "$base"
           bash .ci-workflows-quarantine/policy-wasm/host.sh quarantine "$base" 72 Cargo.lock
-      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@5e46d9311188d67ea9110e1b9e5eaf4cff22ab74 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@40ece87f7a2c127f4842e1cacb83447424e640f0 # ci-release
         id: compiler
-      - uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@5e46d9311188d67ea9110e1b9e5eaf4cff22ab74 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@40ece87f7a2c127f4842e1cacb83447424e640f0 # ci-release
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
           select: "true"
           targets: "wasm32-unknown-unknown"
       - name: Install native validation tools
         run: sudo apt-get -o APT::Update::Error-Mode=any update -qq && sudo apt-get install -y --no-install-recommends binutils ripgrep jq clang cmake mesa-vulkan-drivers libvulkan1 fuse3
-      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@5e46d9311188d67ea9110e1b9e5eaf4cff22ab74 # ci-release
+      - uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@40ece87f7a2c127f4842e1cacb83447424e640f0 # ci-release
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Test and build native publisher
@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@5e46d9311188d67ea9110e1b9e5eaf4cff22ab74 # ci-release
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@40ece87f7a2c127f4842e1cacb83447424e640f0 # ci-release
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: check
