@@ -210,7 +210,7 @@
     },
     {
       "name": "oar-ocr-core",
-      "version": "0.11.2",
+      "version": "0.12.0",
       "patch": "patches/oar-ocr-core.patch"
     },
     {
