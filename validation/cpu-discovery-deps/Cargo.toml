@@ -9,7 +9,7 @@ path = "validate.rs"
 
 [dependencies]
 archspec = "0.2.0"
-sysctl = "0.5.5"
+sysctl = "0.7.1"
 
 [patch.crates-io]
 archspec = { path = "archspec" }

@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "sysctl"
-version = "0.5.5"
+version = "0.7.1"
 dependencies = [
  "bitflags",
  "byteorder",
