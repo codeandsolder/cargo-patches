@@ -9,3 +9,9 @@
  
  [dependencies.serde]
  version = "1.0"
+@@ -61,4 +61,4 @@
+ version = "0.2"
+ 
+ [target.'cfg(target_os = "macos")'.dependencies.sysctl]
+-version = "0.5"
++version = "0.7.1"
