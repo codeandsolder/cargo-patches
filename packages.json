@@ -471,7 +471,7 @@
     },
     {
       "name": "sysctl",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "patch": "patches/sysctl.patch"
     }
   ],
