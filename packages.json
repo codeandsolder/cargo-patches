@@ -332,7 +332,7 @@
   "fuser-nix": [
     {
       "name": "fuser",
-      "version": "0.20.0",
+      "version": "0.23.0",
       "patch": "patches/fuser.patch"
     },
     {
